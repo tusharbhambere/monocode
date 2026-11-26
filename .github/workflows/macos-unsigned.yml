@@ -1,0 +1,116 @@
+name: macOS unsigned build
+
+# Builds unsigned (ad-hoc signed) Apple Silicon DMGs of both the Tauri app and
+# the native GPUI preview from the selected branch, then publishes them as a
+# GitHub prerelease on this fork. No Apple/Tauri/R2 secrets required.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tauri:
+    name: MonoCode (Tauri, arm64)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - run: npm ci
+
+      - name: Build app and DMG (ad-hoc signed, no updater artifacts)
+        run: |
+          set -euo pipefail
+          echo '{"bundle":{"createUpdaterArtifacts":false}}' > "$RUNNER_TEMP/unsigned.conf.json"
+          npx tauri build --target aarch64-apple-darwin --bundles app,dmg --config "$RUNNER_TEMP/unsigned.conf.json"
+
+      - name: Stage DMG
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          cp target/aarch64-apple-darwin/release/bundle/dmg/*.dmg out/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: monocode-tauri-macos-arm64
+          path: out/*.dmg
+          if-no-files-found: error
+
+  native:
+    name: Monocode Native (GPUI, arm64)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/monocode-gpui
+          key: unsigned-native-aarch64
+
+      - name: Ensure Metal toolchain
+        run: |
+          xcrun --sdk macosx --show-sdk-version
+          if ! xcrun metal --version >/dev/null 2>&1; then
+            xcodebuild -downloadComponent MetalToolchain
+            xcrun metal --version
+          fi
+
+      - name: Build native app
+        run: cargo build --locked --manifest-path crates/monocode-gpui/Cargo.toml -p monocode-gpui --target aarch64-apple-darwin --release
+
+      - name: Bundle .app (ad-hoc signed) and DMG
+        run: |
+          set -euo pipefail
+          VERSION=$(cargo metadata --manifest-path crates/monocode-gpui/Cargo.toml --locked --no-deps --format-version 1 \
+            | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).packages.find(p=>p.name==="monocode-gpui").version))')
+          TARGET_DIR=crates/monocode-gpui/target/aarch64-apple-darwin
+          bash scripts/bundle-native-macos.sh release "$TARGET_DIR" "$VERSION" monocode-data
+          mkdir -p dmgroot out
+          cp -R "$TARGET_DIR/release/Monocode Native.app" dmgroot/
+          ln -s /Applications dmgroot/Applications
+          hdiutil create -volname "Monocode Native" -srcfolder dmgroot -ov -format UDZO "out/MonocodeNative_${VERSION}_aarch64.dmg"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: monocode-native-macos-arm64
+          path: out/*.dmg
+          if-no-files-found: error
+
+  release:
+    name: Publish prerelease
+    needs: [tauri, native]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create GitHub prerelease
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="unsigned-$(date -u +%Y%m%d-%H%M)-${GITHUB_SHA::7}"
+          gh release create "$TAG" dist/*.dmg \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --prerelease \
+            --title "Unsigned macOS build ${TAG}" \
+            --notes "Unsigned Apple Silicon builds of MonoCode (Tauri) and Monocode Native from ${GITHUB_REF_NAME} @ ${GITHUB_SHA}. Not notarized: on first launch right-click the app and choose Open, or run: xattr -dr com.apple.quarantine /Applications/<App>.app"
