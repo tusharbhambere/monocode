@@ -1003,6 +1003,12 @@ impl VisualTestContext {
         self.simulate_window_resize(self.window, size)
     }
 
+    /// Simulates a screen reader connecting to this window, so later frames
+    /// build the accessibility tree read by `Window::debug_a11y_tree_json`.
+    pub fn simulate_a11y_activation(&self) {
+        self.test_window(self.window).simulate_a11y_activation();
+    }
+
     /// Simulates a change in whether the platform is presenting this window.
     pub fn simulate_visibility_change(&self, visibility: WindowVisibility) {
         self.simulate_window_visibility_change(self.window, visibility);

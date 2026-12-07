@@ -245,7 +245,8 @@ mod tests {
         window
             .update(visual, |shell, w, cx| {
                 let settings = shell.settings.as_ref().expect("Settings is enabled");
-                assert!(settings.focus_handle(cx).contains_focused(w, cx));
+                // A fresh Settings tab opens with its search field focused.
+                assert!(settings.read(cx).search_focus_handle(cx).is_focused(w));
                 assert!(shell.menu.is_none());
                 assert_eq!(shell.workspace.active, Some(active));
             })
