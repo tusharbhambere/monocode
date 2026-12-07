@@ -10,7 +10,7 @@ import type { GeneratedSessionTitle } from "../../../features/sessions/model/ses
 import type { PrContent } from "../../../features/source-control/model/gitText";
 import { hasLiveCatalog } from "../../../features/sessions/model/models";
 import type { UserQuestionReply } from "../../../features/sessions/model/userQuestion";
-import type { NativeCommandProvider } from "./nativeCommands";
+import type { NativeCommand, NativeCommandProvider } from "./nativeCommands";
 import type {
   ApprovalDecision,
   CompactContextInput,
@@ -57,6 +57,12 @@ export type HarnessAdapter = {
   /** False when the harness cannot accept a follow-up while a turn is running. Default: same as live. */
   canSteer?: boolean;
   commands?: NativeCommandProvider;
+  /**
+   * Built-in CLI slash commands listed beside skill files for harnesses
+   * without a full command runtime. The text is sent unchanged and the
+   * provider runs the command itself.
+   */
+  builtinCommands?(cwd: string): NativeCommand[];
   sendTurn(input: SendTurnInput): Promise<void>;
   /** Trigger provider-owned compaction outside MonoCode's normal user-turn path. */
   compactContext?(input: CompactContextInput): Promise<void>;

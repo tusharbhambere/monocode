@@ -31,6 +31,10 @@ import {
   parseJsonLine,
   stringField,
 } from "./claudeProtocol";
+import {
+  claudeCommandsFromInit,
+  rememberClaudeCommands,
+} from "./claudeCommands";
 
 const EFFORT_LOW_TO_ULTRATHINK: ModelSetting = {
   id: "effort",
@@ -287,7 +291,11 @@ async function discoverViaListModels(
       if (!rec) return;
       if (isClaudeInitMessage(rec)) ask();
       const init = parseControlResponse(rec);
-      if (init?.ok && init.requestId === INIT_REQUEST_ID) ask();
+      if (init?.ok && init.requestId === INIT_REQUEST_ID) {
+        // The probe runs outside any project, so only its built-ins apply.
+        rememberClaudeCommands(claudeCommandsFromInit(init.payload));
+        ask();
+      }
       const rows = listModelsFromControlResponse(rec, LIST_MODELS_REQUEST_ID);
       if (rows) listed?.(modelsFromClaudeListModels(rows));
     },

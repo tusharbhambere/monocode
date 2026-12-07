@@ -45,6 +45,7 @@ import {
   parseBackgroundTasks,
   parseControlCancelId,
   parseControlRequest,
+  parseControlResponse,
   parseJsonLine,
   parseTaskNotification,
   parseTaskProgress,
@@ -72,6 +73,10 @@ import {
   type ClaudeCliSettings,
   type ClaudeControlRequest,
 } from "./claudeProtocol";
+import {
+  claudeCommandsFromInit,
+  rememberClaudeCommands,
+} from "./claudeCommands";
 import { isAgentToolName } from "../../core/preview";
 import { joinStreamText, snapshotRemainder } from "../../core/streamText";
 import {
@@ -695,6 +700,13 @@ function handleLine(sessionId: string, live: Live, line: string): void {
   }
 
   if (type === "control_response") {
+    const response = parseControlResponse(rec);
+    if (response?.ok) {
+      rememberClaudeCommands(
+        claudeCommandsFromInit(response.payload),
+        live.cwd,
+      );
+    }
     markInitialized(live);
     return;
   }
