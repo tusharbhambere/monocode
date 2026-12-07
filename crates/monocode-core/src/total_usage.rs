@@ -1,7 +1,7 @@
 mod pricing;
 use crate::agent::{TurnInfo, TurnMetrics};
 use chrono::{Days, Local, TimeZone};
-pub use pricing::{CLAUDE_SOURCE, Cost, GATEWAY_SOURCE, OPENAI_SOURCE, VERIFIED};
+pub use pricing::{Cost, CLAUDE_SOURCE, GATEWAY_SOURCE, OPENAI_SOURCE, VERIFIED};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
 use std::{
@@ -299,6 +299,7 @@ fn calendar_summary<T: TimeZone>(now: u64, days: usize, timezone: &T) -> Result<
     Ok(summary)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn add(
     summary: &mut Summary,
     metrics: TurnMetrics,

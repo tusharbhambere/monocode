@@ -249,10 +249,11 @@ mod live_tests {
             cx.set_global(super::InstalledFonts(std::sync::OnceLock::from(
                 names.clone(),
             )));
-            let mut preferences = crate::settings::Preferences::default();
-            preferences.review_font_family = "Test Mono A".into();
-            preferences.terminal_font_family = "Test Mono B".into();
-            cx.set_global(preferences);
+            cx.set_global(crate::settings::Preferences {
+                review_font_family: "Test Mono A".into(),
+                terminal_font_family: "Test Mono B".into(),
+                ..Default::default()
+            });
             for _ in 0..100 {
                 assert_eq!(super::review(cx).0, "Test Mono A");
                 assert_eq!(super::terminal(cx).family.as_ref(), "Test Mono B");

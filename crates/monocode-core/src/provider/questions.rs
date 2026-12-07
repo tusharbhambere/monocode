@@ -451,17 +451,15 @@ mod tests {
         }
         let mut protocol = protocol(Kind::Codex);
         protocol.frame(json!({"id":"request","method":"item/tool/requestUserInput","params":{"questions":[{"id":"q","question":"Choose"}]}}), &mut Vec::new()).unwrap();
-        assert!(
-            protocol
-                .respond_with_answer(
-                    Control {
-                        id: json!("request").to_string(),
-                        decision: Decision::Answer(vec![vec!["answer".into()]])
-                    },
-                    &mut FailedWriter
-                )
-                .is_err()
-        );
+        assert!(protocol
+            .respond_with_answer(
+                Control {
+                    id: json!("request").to_string(),
+                    decision: Decision::Answer(vec![vec!["answer".into()]])
+                },
+                &mut FailedWriter
+            )
+            .is_err());
     }
 
     #[test]
@@ -505,16 +503,12 @@ mod tests {
                 );
                 assert!(protocol.frame(receipt, &mut Vec::new()).unwrap().is_empty());
             } else {
-                assert!(
-                    events
-                        .iter()
-                        .any(|event| matches!(event, Event::Question(_)))
-                );
-                assert!(
-                    !events
-                        .iter()
-                        .any(|event| matches!(event, Event::QuestionAnswered(_)))
-                );
+                assert!(events
+                    .iter()
+                    .any(|event| matches!(event, Event::Question(_))));
+                assert!(!events
+                    .iter()
+                    .any(|event| matches!(event, Event::QuestionAnswered(_))));
             }
         }
     }
@@ -546,18 +540,16 @@ mod tests {
             } else {
                 assert_eq!(response["result"]["answers"]["Choose"], custom);
             }
-            assert!(
-                protocol
-                    .respond_with_answer(
-                        Control {
-                            id: question_id,
-                            decision: Decision::Answer(vec![vec![custom.into()]])
-                        },
-                        &mut Vec::new()
-                    )
-                    .unwrap()
-                    .is_empty()
-            );
+            assert!(protocol
+                .respond_with_answer(
+                    Control {
+                        id: question_id,
+                        decision: Decision::Answer(vec![vec![custom.into()]])
+                    },
+                    &mut Vec::new()
+                )
+                .unwrap()
+                .is_empty());
         }
     }
     #[test]
@@ -637,11 +629,9 @@ mod tests {
             let mut out = Vec::new();
             let events = p.frame(json!({"id":1,"method":"item/tool/requestUserInput","params":{"questions":rows}}), &mut out).unwrap();
             assert!(events.iter().any(|event| matches!(event, Event::Status(_))));
-            assert!(
-                !events
-                    .iter()
-                    .any(|event| matches!(event, Event::Question(_) | Event::Done))
-            );
+            assert!(!events
+                .iter()
+                .any(|event| matches!(event, Event::Question(_) | Event::Done)));
             let response: Value = serde_json::from_slice(&out).unwrap();
             assert_eq!(response["id"], 1);
             assert_eq!(response["result"]["answers"], json!({}));
