@@ -25,6 +25,7 @@ import {
   skillTextParts,
   slashTokenAt,
   slugSkillName,
+  withBuiltinCommands,
   type Skill,
 } from "./skills";
 
@@ -349,5 +350,50 @@ describe("skill names", () => {
     const md = blankSkillMarkdown("review-pr");
     expect(md).toContain("name: review-pr");
     expect(md).toContain("# Review Pr");
+  });
+});
+
+describe("withBuiltinCommands", () => {
+  it("adds provider commands after skills and lets a skill file keep its name", () => {
+    const file: Skill = {
+      kind: "file",
+      name: "loop",
+      description: "My loop skill",
+      invocation: "loop",
+      path: "/home/.claude/skills/loop/SKILL.md",
+      scope: "user",
+      source: "claude",
+    };
+    const merged = withBuiltinCommands(
+      [file],
+      [
+        {
+          name: "loop",
+          description: "CLI loop",
+          invocation: "loop",
+          source: "claude",
+        },
+        {
+          name: "goal",
+          description: "Set a goal",
+          invocation: "goal",
+          source: "claude",
+          origin: "built-in",
+        },
+      ],
+    );
+    expect(merged.map((skill) => [skill.name, skill.kind])).toEqual([
+      ["loop", "file"],
+      ["goal", "native"],
+    ]);
+  });
+
+  it("leaves /goal text untouched so the CLI runs it", async () => {
+    await expect(
+      applySkillsToTurn("/goal tests pass", {
+        harness: "claude",
+        cwd: "/repo",
+      }),
+    ).resolves.toBe("/goal tests pass");
   });
 });

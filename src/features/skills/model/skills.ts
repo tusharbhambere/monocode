@@ -315,7 +315,26 @@ async function loadCatalog(context: SkillCatalogContext): Promise<Skill[]> {
   const disabledPaths = loadDisabledSkillPaths();
   const discovered = await listSkills(context.cwd, disabledPaths);
   const disabled = disabledSkillPathSet();
-  return mergeCatalog(discovered.filter((skill) => !disabled.has(skill.path)));
+  return withBuiltinCommands(
+    mergeCatalog(discovered.filter((skill) => !disabled.has(skill.path))),
+    getHarness(context.harness)?.builtinCommands?.(context.cwd) ?? [],
+  );
+}
+
+/** Provider commands the CLI runs itself; a skill file of the same name wins. */
+export function withBuiltinCommands(
+  skills: Skill[],
+  commands: NativeCommand[],
+): Skill[] {
+  if (commands.length === 0) return skills;
+  const taken = new Set(skills.map((skill) => skill.name));
+  const out = skills.slice();
+  for (const command of commands) {
+    if (!command.name || taken.has(command.name)) continue;
+    taken.add(command.name);
+    out.push({ ...command, kind: "native" });
+  }
+  return out;
 }
 
 export function mergeCatalog(discovered: DiscoveredSkill[]): Skill[] {

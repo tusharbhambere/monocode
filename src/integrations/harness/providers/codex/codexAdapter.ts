@@ -17,6 +17,7 @@ import {
   generateCodexPrContent,
 } from "./codexGit";
 import { refreshCodexCatalog } from "./codexCatalog";
+import { CODEX_GOAL_COMMAND } from "./codexGoal";
 import { generateCodexSessionTitle } from "./codexTitle";
 import {
   runCodexTextPrompt,
@@ -32,6 +33,7 @@ import {
 export const codexAdapter: HarnessAdapter = {
   id: "codex",
   live: true,
+  builtinCommands: () => [CODEX_GOAL_COMMAND],
   sendTurn: sendCodexTurn,
   compactContext: compactCodexContext,
   rewindLastTurn: rewindCodexLastTurn,

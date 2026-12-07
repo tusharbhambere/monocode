@@ -35,6 +35,15 @@ import {
   type CodexApprovalKind,
   type CodexTurnUsage,
 } from "./codexProtocol";
+import {
+  CODEX_GOAL_STATUS_KEY,
+  CODEX_GOAL_USAGE,
+  codexGoalFromValue,
+  formatCodexGoal,
+  parseCodexGoalCommand,
+  type CodexGoal,
+  type CodexGoalCommand,
+} from "./codexGoal";
 import { JsonRpcClient, type JsonRpcId } from "../../core/jsonRpc";
 import {
   deleteGeneratedImages,
@@ -128,7 +137,22 @@ type Live = {
   /** The active turn failed on a spent usage limit. */
   usageLimited: boolean;
   turnUsage: CodexTurnUsage;
+  /** Latest thread goal snapshot from app-server. */
+  goal: CodexGoal | null;
+  /**
+   * An active goal makes Codex start its next turn by itself. While this timer
+   * runs, the finished turn stays open for that continuation.
+   */
+  goalWait: ReturnType<typeof setTimeout> | null;
+  /**
+   * A `/goal` request that will leave the goal active is in flight. Codex can
+   * start the goal's first turn before its reply arrives.
+   */
+  goalStarting: boolean;
 };
+
+/** How long a finished turn waits for an active goal's next turn to start. */
+const GOAL_CONTINUE_MS = 15_000;
 
 function trackNotificationQueue(live: Live, queued: Promise<void>): void {
   live.notificationQueue = queued;
@@ -283,6 +307,15 @@ async function lastUserTurnId(
 export async function steerCodexTurn(input: SteerTurnInput): Promise<void> {
   const live = liveByThread.get(input.sessionId);
   if (!live) throw new TurnNotReadyError("No active Codex session");
+  // A goal command typed while Codex works changes the goal; the model never
+  // sees it. The open turn reacts through thread/goal/updated.
+  const goalCommand = input.attachments?.length
+    ? null
+    : parseCodexGoalCommand(input.text);
+  if (goalCommand) {
+    await requestGoalCommand(live, goalCommand);
+    return;
+  }
   const turnId = live.activeTurnId;
   if (!turnId) throw new TurnNotReadyError("No active turn to steer");
 
@@ -421,6 +454,27 @@ export async function cancelCodexTurn(sessionId: string): Promise<void> {
   live.cancelled = true;
   live.muteUpdates = true;
   clearServerRequests(live);
+  clearGoalWait(live);
+  // Stop means stop: an active goal would otherwise start the next turn.
+  const goalEvents: HarnessEvent[] = [];
+  if (goalContinues(live)) {
+    const paused = await live.rpc
+      .request<{ goal?: unknown }>("thread/goal/set", {
+        threadId: live.threadId,
+        origin: "user",
+        status: "paused",
+      })
+      .then((response) => codexGoalFromValue(response.goal))
+      .catch(() => null);
+    if (paused) {
+      live.goal = paused;
+      goalEvents.push({
+        type: "status",
+        key: CODEX_GOAL_STATUS_KEY,
+        text: formatCodexGoal(paused),
+      });
+    }
+  }
   const turnId = live.activeTurnId;
   if (turnId) {
     await live.rpc
@@ -433,6 +487,7 @@ export async function cancelCodexTurn(sessionId: string): Promise<void> {
   finishActiveTurn(live, [
     { type: "message.completed" },
     { type: "reasoning.completed" },
+    ...goalEvents,
   ]);
 }
 
@@ -789,6 +844,9 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
       rateLimits: new Map(),
       usageLimited: false,
       turnUsage: { turn: {} },
+      goal: null,
+      goalWait: null,
+      goalStarting: false,
     };
     liveRef.current = live;
     liveByThread.set(input.sessionId, live);
@@ -813,6 +871,11 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
 }
 
 async function runTurn(live: Live, input: SendTurnInput): Promise<void> {
+  const goalCommand = input.attachments?.length
+    ? null
+    : parseCodexGoalCommand(input.text);
+  if (goalCommand) return runGoalCommand(live, input, goalCommand);
+
   const model = nativeModelId(input.model);
   const effort = input.modelSettings?.reasoningEffort;
   const serviceTier = input.modelSettings?.serviceTier;
@@ -897,6 +960,171 @@ async function runCompaction(live: Live): Promise<void> {
   }
 }
 
+/**
+ * `/goal` runs through `thread/goal/*`. Setting an active goal starts Codex
+ * working by itself, so that case stays open like a turn until the goal stops
+ * continuing.
+ */
+async function runGoalCommand(
+  live: Live,
+  input: SendTurnInput,
+  command: CodexGoalCommand,
+): Promise<void> {
+  const starts =
+    command.kind === "set" ||
+    command.kind === "resume" ||
+    (command.kind === "edit" && live.goal?.status === "active");
+  try {
+    if (!starts) {
+      await requestGoalCommand(live, command);
+      input.onAccepted?.();
+      return;
+    }
+
+    live.emittedAssistantByItem.clear();
+    live.emittedReasoningByItem.clear();
+    live.emittedGeneratedImages.clear();
+    live.emittedAsyncQuestions.clear();
+    live.turnUsage.turn = {};
+    live.turnGeneration += 1;
+    live.turnEndPending = false;
+    const turnPromise = new Promise<void>((resolve, reject) => {
+      live.turnDone = resolve;
+      live.turnFailed = reject;
+    });
+    await requestGoalCommand(live, command);
+    input.onAccepted?.();
+    if (!live.activeTurnId) {
+      if (goalContinues(live)) waitForGoalContinuation(live);
+      else resolveGoalTurn(live);
+    }
+    await turnPromise;
+  } catch (error) {
+    if (live.cancelled) return;
+    live.onEvent({
+      type: "session.error",
+      message: error instanceof Error ? error.message : String(error),
+    });
+    throw error;
+  } finally {
+    clearGoalWait(live);
+    live.turnDone = null;
+    live.turnFailed = null;
+  }
+}
+
+/** Apply one `/goal` command and show the result; never starts a turn itself. */
+async function requestGoalCommand(
+  live: Live,
+  command: CodexGoalCommand,
+): Promise<void> {
+  const showGoal = () =>
+    live.onEvent({
+      type: "status",
+      key: CODEX_GOAL_STATUS_KEY,
+      text: formatCodexGoal(live.goal),
+    });
+  switch (command.kind) {
+    case "usage":
+      live.onEvent({ type: "status", text: CODEX_GOAL_USAGE });
+      return;
+    case "show": {
+      const response = await live.rpc.request<{ goal?: unknown }>(
+        "thread/goal/get",
+        { threadId: live.threadId },
+      );
+      live.goal = codexGoalFromValue(response.goal);
+      showGoal();
+      return;
+    }
+    case "clear": {
+      const response = await live.rpc.request<{ cleared?: boolean }>(
+        "thread/goal/clear",
+        { threadId: live.threadId, origin: "user" },
+      );
+      live.goal = null;
+      live.onEvent({
+        type: "status",
+        key: CODEX_GOAL_STATUS_KEY,
+        text: response.cleared ? "Goal cleared" : "No goal is currently set.",
+      });
+      return;
+    }
+    default:
+      break;
+  }
+  const params =
+    command.kind === "pause"
+      ? { status: "paused" }
+      : command.kind === "resume"
+        ? { status: "active" }
+        : command.kind === "edit"
+          ? { objective: command.objective }
+          : { objective: command.objective, status: "active" };
+  live.goalStarting =
+    command.kind === "set" ||
+    command.kind === "resume" ||
+    (command.kind === "edit" && live.goal?.status === "active");
+  try {
+    const response = await live.rpc.request<{ goal?: unknown }>(
+      "thread/goal/set",
+      { threadId: live.threadId, origin: "user", ...params },
+    );
+    const goal = codexGoalFromValue(response.goal);
+    // A goal/updated notification may already carry a newer snapshot.
+    if (!live.goal || !goal || goal.updatedAt >= live.goal.updatedAt) {
+      live.goal = goal;
+    }
+  } finally {
+    live.goalStarting = false;
+  }
+  showGoal();
+}
+
+function noteCodexGoal(
+  live: Live,
+  method: string,
+  rec: Record<string, unknown> | null,
+): void {
+  live.goal =
+    method === "thread/goal/cleared" ? null : codexGoalFromValue(rec?.goal);
+  live.onEvent({
+    type: "status",
+    key: CODEX_GOAL_STATUS_KEY,
+    text: live.goal ? formatCodexGoal(live.goal) : "Goal cleared",
+  });
+  // The goal stopped between turns: nothing more is coming.
+  if (live.goalWait && live.goal?.status !== "active") {
+    resolveGoalTurn(live);
+  }
+}
+
+function goalContinues(live: Live): boolean {
+  return live.goalStarting || live.goal?.status === "active";
+}
+
+function waitForGoalContinuation(live: Live): void {
+  clearGoalWait(live);
+  live.goalWait = setTimeout(() => {
+    live.goalWait = null;
+    resolveGoalTurn(live);
+  }, GOAL_CONTINUE_MS);
+}
+
+function clearGoalWait(live: Live): void {
+  if (!live.goalWait) return;
+  clearTimeout(live.goalWait);
+  live.goalWait = null;
+}
+
+function resolveGoalTurn(live: Live): void {
+  clearGoalWait(live);
+  const done = live.turnDone;
+  live.turnDone = null;
+  live.turnFailed = null;
+  done?.();
+}
+
 function handleNotification(
   live: Live,
   method: string,
@@ -932,6 +1160,12 @@ function handleNotification(
   if (threadId && threadId !== live.threadId) {
     return handleSubagentNotification(live, threadId, method, params);
   }
+  if (method === "thread/goal/updated" || method === "thread/goal/cleared") {
+    noteCodexGoal(live, method, rec);
+    return;
+  }
+  // An active goal's next turn arrived; the open MonoCode turn spans it too.
+  if (method === "turn/started") clearGoalWait(live);
   // A Codex turn is a sequence of items. Completing an agentMessage does not
   // mean the turn is over — more tools and messages can still arrive. Only
   // turn/completed (and turn/aborted) settle sendCodexTurn, which is what the
@@ -1021,7 +1255,7 @@ function handleNotification(
         });
       }
       live.usageLimited = false;
-      finishActiveTurn(live);
+      finishActiveTurn(live, [], mapped.turnCompleted.status);
     }
   };
   const afterImages = () => {
@@ -1351,7 +1585,11 @@ function publishCodexText(
   live.onEvent({ type: "reasoning.delta", text: emit });
 }
 
-function finishActiveTurn(live: Live, extraEvents: HarnessEvent[] = []): void {
+function finishActiveTurn(
+  live: Live,
+  extraEvents: HarnessEvent[] = [],
+  status?: string,
+): void {
   clearServerRequests(live);
   closeOpenAgentRows(live);
   live.turnEndPending = false;
@@ -1366,6 +1604,18 @@ function finishActiveTurn(live: Live, extraEvents: HarnessEvent[] = []): void {
   for (const event of extraEvents) {
     live.onEvent(event);
   }
+  // An active goal continues in a new turn Codex starts itself. Keep the
+  // user's turn open for it so the session stays busy until the goal stops.
+  if (
+    live.turnDone &&
+    !live.cancelled &&
+    status === "completed" &&
+    goalContinues(live)
+  ) {
+    waitForGoalContinuation(live);
+    return;
+  }
+  clearGoalWait(live);
   const done = live.turnDone;
   const failed = live.turnFailed;
   live.turnDone = null;
@@ -1374,7 +1624,9 @@ function finishActiveTurn(live: Live, extraEvents: HarnessEvent[] = []): void {
     done();
     return;
   }
-  if (!failed) {
+  // A turn the goal started after MonoCode stopped waiting has no owner; it
+  // must not settle the user's next turn the moment that one begins.
+  if (!failed && !live.goal) {
     live.turnEndPending = true;
   }
 }
