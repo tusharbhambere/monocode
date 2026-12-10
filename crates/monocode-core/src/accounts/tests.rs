@@ -1,5 +1,6 @@
 use super::*;
 use crate::{agent::Settings, store::Store};
+#[cfg(unix)]
 use serde_json::json;
 
 #[test]

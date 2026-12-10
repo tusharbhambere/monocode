@@ -1167,24 +1167,6 @@ fn parse_github_pr_checks(json: &str) -> Result<GitHubPrChecks, String> {
     })
 }
 
-#[cfg(test)]
-mod review_status_tests {
-    use super::*;
-
-    #[test]
-    fn check_response_preserves_review_decisions_without_check_runs() {
-        for decision in [Some("APPROVED"), Some("CHANGES_REQUESTED"), None] {
-            let response = serde_json::json!({
-                "headRefOid": "abc123", "statusCheckRollup": null, "reviewDecision": decision,
-            });
-            let parsed = parse_github_pr_checks(&response.to_string()).unwrap();
-            let checks: crate::inbox::Checks = super::super::convert(parsed).unwrap();
-            assert_eq!(checks.review_decision, decision.unwrap_or_default());
-            assert!(checks.checks.is_empty());
-        }
-    }
-}
-
 fn github_pr_check_from_row(row: GitHubStatusCheckRow) -> GitHubPrCheck {
     let is_status_context = if row.typename.is_empty() {
         !row.context.is_empty()
@@ -1370,5 +1352,23 @@ fn git_diff_full_context(root: &Path, base: &str, head: &str) -> Result<(String,
         Ok((String::new(), true))
     } else {
         Ok((output, false))
+    }
+}
+
+#[cfg(test)]
+mod review_status_tests {
+    use super::*;
+
+    #[test]
+    fn check_response_preserves_review_decisions_without_check_runs() {
+        for decision in [Some("APPROVED"), Some("CHANGES_REQUESTED"), None] {
+            let response = serde_json::json!({
+                "headRefOid": "abc123", "statusCheckRollup": null, "reviewDecision": decision,
+            });
+            let parsed = parse_github_pr_checks(&response.to_string()).unwrap();
+            let checks: crate::inbox::Checks = super::super::convert(parsed).unwrap();
+            assert_eq!(checks.review_decision, decision.unwrap_or_default());
+            assert!(checks.checks.is_empty());
+        }
     }
 }

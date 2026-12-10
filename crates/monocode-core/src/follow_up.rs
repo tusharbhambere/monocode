@@ -228,11 +228,9 @@ mod tests {
             prepared_prompt: Some("MCP context: transport only".into()),
             ..Default::default()
         };
-        assert!(
-            !serde_json::to_string(&settings)
-                .unwrap()
-                .contains("transport only")
-        );
+        assert!(!serde_json::to_string(&settings)
+            .unwrap()
+            .contains("transport only"));
     }
     #[test]
     fn recovery_preserves_attachments_and_edits_but_never_replays_delivered_messages() {

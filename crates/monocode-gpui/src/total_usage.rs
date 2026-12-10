@@ -812,79 +812,81 @@ mod tests {
             cx.open_window(Default::default(), |_, cx| {
                 let panel = cx.new(|_| {
                     let mut panel = TotalUsage::new();
-                    let mut summary = Summary::default();
-                    summary.turns = 2;
-                    summary.tokens = 200;
-                    summary.composition = [40, 120, 0, 40];
-                    summary.trend = vec![100, 100];
-                    summary.buckets = vec![
-                        Bucket {
-                            tokens: [20, 60, 0, 20],
-                            costs: [
-                                Cost {
-                                    usd: 0.5,
-                                    known: true,
-                                    ..Default::default()
-                                },
-                                Cost {
-                                    usd: 0.25,
-                                    known: true,
-                                    ..Default::default()
-                                },
-                                Cost {
-                                    known: true,
-                                    ..Default::default()
-                                },
-                                Cost {
-                                    usd: 0.25,
-                                    known: true,
-                                    ..Default::default()
-                                },
-                            ],
+                    let mut summary = Summary {
+                        turns: 2,
+                        tokens: 200,
+                        composition: [40, 120, 0, 40],
+                        trend: vec![100, 100],
+                        buckets: vec![
+                            Bucket {
+                                tokens: [20, 60, 0, 20],
+                                costs: [
+                                    Cost {
+                                        usd: 0.5,
+                                        known: true,
+                                        ..Default::default()
+                                    },
+                                    Cost {
+                                        usd: 0.25,
+                                        known: true,
+                                        ..Default::default()
+                                    },
+                                    Cost {
+                                        known: true,
+                                        ..Default::default()
+                                    },
+                                    Cost {
+                                        usd: 0.25,
+                                        known: true,
+                                        ..Default::default()
+                                    },
+                                ],
+                            },
+                            Bucket {
+                                tokens: [20, 60, 0, 20],
+                                costs: [
+                                    Cost {
+                                        usd: 1.5,
+                                        known: true,
+                                        ..Default::default()
+                                    },
+                                    Cost {
+                                        usd: 0.75,
+                                        known: true,
+                                        ..Default::default()
+                                    },
+                                    Cost {
+                                        known: true,
+                                        ..Default::default()
+                                    },
+                                    Cost {
+                                        usd: 0.75,
+                                        known: true,
+                                        ..Default::default()
+                                    },
+                                ],
+                            },
+                        ],
+                        cost: Cost {
+                            usd: 4.,
+                            known: true,
+                            priced_tokens: 200,
+                            ..Default::default()
                         },
-                        Bucket {
-                            tokens: [20, 60, 0, 20],
-                            costs: [
-                                Cost {
-                                    usd: 1.5,
-                                    known: true,
-                                    ..Default::default()
-                                },
-                                Cost {
-                                    usd: 0.75,
-                                    known: true,
-                                    ..Default::default()
-                                },
-                                Cost {
-                                    known: true,
-                                    ..Default::default()
-                                },
-                                Cost {
-                                    usd: 0.75,
-                                    known: true,
-                                    ..Default::default()
-                                },
-                            ],
-                        },
-                    ];
-                    summary.cost = Cost {
-                        usd: 4.,
-                        known: true,
-                        priced_tokens: 200,
+                        cost_trend: vec![
+                            Cost {
+                                usd: 1.,
+                                known: true,
+                                ..Default::default()
+                            },
+                            Cost {
+                                usd: 3.,
+                                known: true,
+                                ..Default::default()
+                            },
+                        ],
                         ..Default::default()
                     };
-                    summary.cost_trend = vec![
-                        Cost {
-                            usd: 1.,
-                            known: true,
-                            ..Default::default()
-                        },
-                        Cost {
-                            usd: 3.,
-                            known: true,
-                            ..Default::default()
-                        },
-                    ];
                     for group in &mut summary.groups {
                         group.insert("Known".into(), 100);
                         group.insert("Unknown".into(), 100);
@@ -1064,15 +1066,17 @@ mod tests {
             cx.open_window(Default::default(), |_, cx| {
                 cx.new(|_| {
                     let mut panel = TotalUsage::new();
-                    let mut summary = Summary::default();
-                    summary.tokens = 72_000_000;
-                    summary.turns = 92;
-                    summary.trend = vec![1; 24];
-                    summary.cost_trend = vec![Cost::default(); 24];
-                    summary.cost = Cost {
-                        usd: 1.2,
-                        known: true,
-                        unpriced_tokens: 10,
+                    let summary = Summary {
+                        tokens: 72_000_000,
+                        turns: 92,
+                        trend: vec![1; 24],
+                        cost_trend: vec![Cost::default(); 24],
+                        cost: Cost {
+                            usd: 1.2,
+                            known: true,
+                            unpriced_tokens: 10,
+                            ..Default::default()
+                        },
                         ..Default::default()
                     };
                     panel.summaries = vec![summary; 4];

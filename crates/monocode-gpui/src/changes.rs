@@ -2019,6 +2019,7 @@ mod tests {
             .unwrap()
         });
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_a11y_activation();
         for view in [ChangesView::List, ChangesView::Tree] {
             for staged in [false, true] {
                 for (additions, deletions) in [(12, 3), (4, 0), (0, 7)] {
@@ -2040,6 +2041,7 @@ mod tests {
                         })
                         .unwrap();
                     visual.run_until_parked();
+                    visual.refresh().unwrap();
                     let bounds = visual.debug_bounds("change-line-counts").unwrap();
                     assert!(bounds.size.width > px(0.));
                     assert!(bounds.size.height > px(0.));
