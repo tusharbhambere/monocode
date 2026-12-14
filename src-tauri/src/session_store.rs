@@ -1009,8 +1009,12 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     crate::notes::ensure_notes_table(conn)?;
     crate::reminders::ensure_table(conn)?;
     crate::automations::ensure_tables(conn)?;
+    crate::worktree_hooks::ensure_table(conn)?;
+    ensure_kv_preferences_table(conn)?;
+    ensure_board_state_table(conn)?;
     ensure_orchestration_history(conn)?;
     crate::mono_transcript::ensure_tables(conn)?;
+    monocode_daemon::pulse_store::ensure_pulse_tables(conn)?;
     Ok(())
 }
 
@@ -2097,6 +2101,389 @@ pub(crate) fn now_millis() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis() as i64)
         .unwrap_or(0)
+}
+
+const KV_PREF_KEY_MAX_BYTES: usize = 256;
+const KV_PREF_VALUE_MAX_BYTES: usize = 256 * 1024;
+const KV_PREF_BATCH_MAX: usize = 512;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct KvPreferenceEntry {
+    pub key: String,
+    pub value_json: String,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KvPreferenceWrite {
+    pub key: String,
+    pub value_json: String,
+}
+
+pub(crate) fn ensure_kv_preferences_table(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS kv_preferences (
+           key TEXT PRIMARY KEY,
+           value_json TEXT NOT NULL,
+           updated_at INTEGER NOT NULL
+         );",
+    )
+}
+
+fn validate_pref_key(key: &str) -> Result<(), String> {
+    if key.is_empty() || key.len() > KV_PREF_KEY_MAX_BYTES || key.chars().any(char::is_control) {
+        return Err("Invalid preference key".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn list_kv_preferences(conn: &Connection) -> rusqlite::Result<Vec<KvPreferenceEntry>> {
+    let mut stmt =
+        conn.prepare("SELECT key, value_json, updated_at FROM kv_preferences ORDER BY key ASC")?;
+    let rows = stmt.query_map([], |row| {
+        Ok(KvPreferenceEntry {
+            key: row.get(0)?,
+            value_json: row.get(1)?,
+            updated_at: row.get(2)?,
+        })
+    })?;
+    rows.collect()
+}
+
+pub(crate) fn set_kv_preferences_batch(
+    conn: &mut Connection,
+    entries: &[KvPreferenceWrite],
+) -> Result<(), String> {
+    if entries.len() > KV_PREF_BATCH_MAX {
+        return Err("Too many preference entries in one batch".into());
+    }
+    for entry in entries {
+        validate_pref_key(&entry.key)?;
+        if entry.value_json.len() > KV_PREF_VALUE_MAX_BYTES {
+            return Err(format!("Preference value too large for key {}", entry.key));
+        }
+    }
+    if entries.is_empty() {
+        return Ok(());
+    }
+    let now = now_millis();
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    {
+        let mut stmt = tx
+            .prepare(
+                "INSERT INTO kv_preferences (key, value_json, updated_at)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(key) DO UPDATE SET
+                   value_json = excluded.value_json,
+                   updated_at = excluded.updated_at",
+            )
+            .map_err(|e| e.to_string())?;
+        for entry in entries {
+            stmt.execute(params![entry.key, entry.value_json, now])
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    tx.commit().map_err(|e| e.to_string())
+}
+
+pub(crate) fn delete_kv_preference(conn: &Connection, key: &str) -> Result<(), String> {
+    validate_pref_key(key)?;
+    conn.execute("DELETE FROM kv_preferences WHERE key = ?1", params![key])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn preferences_get_all(
+    store: State<'_, SessionStore>,
+) -> Result<Vec<KvPreferenceEntry>, String> {
+    let conn = store.conn.lock().map_err(|_| "Session store is locked")?;
+    list_kv_preferences(&conn).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+pub fn preferences_set_batch(
+    store: State<'_, SessionStore>,
+    entries: Vec<KvPreferenceWrite>,
+) -> Result<(), String> {
+    let mut conn = store.conn.lock().map_err(|_| "Session store is locked")?;
+    set_kv_preferences_batch(&mut conn, &entries)
+}
+
+#[tauri::command(async)]
+pub fn preferences_delete(store: State<'_, SessionStore>, key: String) -> Result<(), String> {
+    let conn = store.conn.lock().map_err(|_| "Session store is locked")?;
+    delete_kv_preference(&conn, &key)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardItemState {
+    pub item_key: String,
+    pub source: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    pub board_column: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree_cwd: Option<String>,
+    pub updated_at: i64,
+}
+
+fn validate_board_column(column: &str) -> Result<&str, String> {
+    match column.trim() {
+        "ready" => Ok("ready"),
+        "agent_working" => Ok("agent_working"),
+        "needs_review" => Ok("needs_review"),
+        "done" => Ok("done"),
+        other => Err(format!("Unsupported board column: {other}")),
+    }
+}
+
+fn clean_optional_text(value: Option<String>) -> Option<String> {
+    value
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+pub(crate) fn ensure_board_state_table(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS work_item_board_state (
+           item_key TEXT PRIMARY KEY,
+           source TEXT NOT NULL,
+           project_id TEXT,
+           board_column TEXT NOT NULL,
+           session_id TEXT,
+           worktree_cwd TEXT,
+           updated_at INTEGER NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS work_item_board_state_updated_idx
+           ON work_item_board_state (updated_at DESC, item_key);",
+    )
+}
+
+pub fn list_board_state(
+    conn: &Connection,
+    project_id: Option<&str>,
+) -> Result<Vec<BoardItemState>, String> {
+    let filter = project_id.map(str::trim).filter(|s| !s.is_empty());
+    let mut stmt = if filter.is_some() {
+        conn.prepare(
+            "SELECT item_key, source, project_id, board_column, session_id, worktree_cwd, updated_at
+             FROM work_item_board_state
+             WHERE project_id = ?1 OR project_id IS NULL
+             ORDER BY updated_at DESC, item_key ASC",
+        )
+    } else {
+        conn.prepare(
+            "SELECT item_key, source, project_id, board_column, session_id, worktree_cwd, updated_at
+             FROM work_item_board_state
+             ORDER BY updated_at DESC, item_key ASC",
+        )
+    }
+    .map_err(|e| e.to_string())?;
+
+    let row_mapper = |row: &rusqlite::Row<'_>| {
+        Ok(BoardItemState {
+            item_key: row.get(0)?,
+            source: row.get(1)?,
+            project_id: row.get(2)?,
+            board_column: row.get(3)?,
+            session_id: row.get(4)?,
+            worktree_cwd: row.get(5)?,
+            updated_at: row.get(6)?,
+        })
+    };
+
+    let rows = match filter {
+        Some(project) => stmt
+            .query_map([project], row_mapper)
+            .map_err(|e| e.to_string())?,
+        None => stmt.query_map([], row_mapper).map_err(|e| e.to_string())?,
+    };
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|e| e.to_string())
+}
+
+pub fn set_board_state_column(
+    conn: &Connection,
+    item_key: &str,
+    source: &str,
+    project_id: Option<String>,
+    board_column: &str,
+) -> Result<BoardItemState, String> {
+    let key = item_key.trim();
+    if key.is_empty() {
+        return Err("Board item key cannot be empty".into());
+    }
+    let src = source.trim();
+    if src.is_empty() {
+        return Err("Board item source cannot be empty".into());
+    }
+    let column = validate_board_column(board_column)?;
+    let project = clean_optional_text(project_id);
+    let updated_at = now_millis();
+
+    conn.execute(
+        "INSERT INTO work_item_board_state (
+           item_key, source, project_id, board_column, session_id, worktree_cwd, updated_at
+         )
+         VALUES (?1, ?2, ?3, ?4, NULL, NULL, ?5)
+         ON CONFLICT(item_key) DO UPDATE SET
+           source = excluded.source,
+           project_id = COALESCE(excluded.project_id, work_item_board_state.project_id),
+           board_column = excluded.board_column,
+           updated_at = excluded.updated_at",
+        params![key, src, project, column, updated_at],
+    )
+    .map_err(|e| e.to_string())?;
+
+    conn.query_row(
+        "SELECT item_key, source, project_id, board_column, session_id, worktree_cwd, updated_at
+         FROM work_item_board_state
+         WHERE item_key = ?1",
+        [key],
+        |row| {
+            Ok(BoardItemState {
+                item_key: row.get(0)?,
+                source: row.get(1)?,
+                project_id: row.get(2)?,
+                board_column: row.get(3)?,
+                session_id: row.get(4)?,
+                worktree_cwd: row.get(5)?,
+                updated_at: row.get(6)?,
+            })
+        },
+    )
+    .map_err(|e| e.to_string())
+}
+
+pub fn link_board_state_session(
+    conn: &Connection,
+    item_key: &str,
+    source: &str,
+    project_id: Option<String>,
+    board_column: Option<&str>,
+    session_id: &str,
+    worktree_cwd: Option<String>,
+) -> Result<BoardItemState, String> {
+    let key = item_key.trim();
+    if key.is_empty() {
+        return Err("Board item key cannot be empty".into());
+    }
+    let src = source.trim();
+    if src.is_empty() {
+        return Err("Board item source cannot be empty".into());
+    }
+    validate_id(session_id, "Session ID")?;
+    let column = validate_board_column(board_column.unwrap_or("agent_working"))?;
+    let project = clean_optional_text(project_id);
+    let worktree = clean_optional_text(worktree_cwd);
+    let updated_at = now_millis();
+
+    conn.execute(
+        "INSERT INTO work_item_board_state (
+           item_key, source, project_id, board_column, session_id, worktree_cwd, updated_at
+         )
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT(item_key) DO UPDATE SET
+           source = excluded.source,
+           project_id = COALESCE(excluded.project_id, work_item_board_state.project_id),
+           board_column = excluded.board_column,
+           session_id = excluded.session_id,
+           worktree_cwd = COALESCE(excluded.worktree_cwd, work_item_board_state.worktree_cwd),
+           updated_at = excluded.updated_at",
+        params![key, src, project, column, session_id, worktree, updated_at],
+    )
+    .map_err(|e| e.to_string())?;
+
+    conn.query_row(
+        "SELECT item_key, source, project_id, board_column, session_id, worktree_cwd, updated_at
+         FROM work_item_board_state
+         WHERE item_key = ?1",
+        [key],
+        |row| {
+            Ok(BoardItemState {
+                item_key: row.get(0)?,
+                source: row.get(1)?,
+                project_id: row.get(2)?,
+                board_column: row.get(3)?,
+                session_id: row.get(4)?,
+                worktree_cwd: row.get(5)?,
+                updated_at: row.get(6)?,
+            })
+        },
+    )
+    .map_err(|e| e.to_string())
+}
+
+pub fn delete_board_state(conn: &Connection, item_key: &str) -> Result<bool, String> {
+    let key = item_key.trim();
+    if key.is_empty() {
+        return Ok(false);
+    }
+    let changed = conn
+        .execute(
+            "DELETE FROM work_item_board_state WHERE item_key = ?1",
+            [key],
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(changed > 0)
+}
+
+#[tauri::command(async)]
+pub fn board_state_list(
+    store: State<'_, SessionStore>,
+    project_id: Option<String>,
+) -> Result<Vec<BoardItemState>, String> {
+    let conn = store.conn.lock().map_err(|_| "Session store is locked")?;
+    list_board_state(&conn, project_id.as_deref())
+}
+
+#[tauri::command(async)]
+pub fn board_state_set_column(
+    store: State<'_, SessionStore>,
+    item_key: String,
+    source: String,
+    project_id: Option<String>,
+    board_column: String,
+) -> Result<BoardItemState, String> {
+    let conn = store.conn.lock().map_err(|_| "Session store is locked")?;
+    set_board_state_column(&conn, &item_key, &source, project_id, &board_column)
+}
+
+#[tauri::command(async)]
+pub fn board_state_link_session(
+    store: State<'_, SessionStore>,
+    item_key: String,
+    source: String,
+    project_id: Option<String>,
+    board_column: Option<String>,
+    session_id: String,
+    worktree_cwd: Option<String>,
+) -> Result<BoardItemState, String> {
+    let conn = store.conn.lock().map_err(|_| "Session store is locked")?;
+    link_board_state_session(
+        &conn,
+        &item_key,
+        &source,
+        project_id,
+        board_column.as_deref(),
+        &session_id,
+        worktree_cwd,
+    )
+}
+
+#[tauri::command(async)]
+pub fn board_state_delete(
+    store: State<'_, SessionStore>,
+    item_key: String,
+) -> Result<bool, String> {
+    let conn = store.conn.lock().map_err(|_| "Session store is locked")?;
+    delete_board_state(&conn, &item_key)
 }
 
 #[cfg(test)]
@@ -3773,5 +4160,116 @@ mod tests {
         .unwrap();
         assert!(result.hits.is_empty());
         assert!(!result.truncated);
+    }
+
+    #[test]
+    fn kv_preferences_roundtrip_update_and_delete() {
+        let store = SessionStore::open_in_memory().unwrap();
+        let mut conn = store.conn.lock().unwrap();
+        assert!(list_kv_preferences(&conn).unwrap().is_empty());
+
+        set_kv_preferences_batch(
+            &mut conn,
+            &[
+                KvPreferenceWrite {
+                    key: "monocode.colorScheme".into(),
+                    value_json: "\"dark\"".into(),
+                },
+                KvPreferenceWrite {
+                    key: "monocode.uiScale".into(),
+                    value_json: "\"1.2\"".into(),
+                },
+            ],
+        )
+        .unwrap();
+
+        let entries = list_kv_preferences(&conn).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].key, "monocode.colorScheme");
+        assert_eq!(entries[0].value_json, "\"dark\"");
+
+        set_kv_preferences_batch(
+            &mut conn,
+            &[KvPreferenceWrite {
+                key: "monocode.colorScheme".into(),
+                value_json: "\"light\"".into(),
+            }],
+        )
+        .unwrap();
+        let updated = list_kv_preferences(&conn).unwrap();
+        assert_eq!(updated[0].value_json, "\"light\"");
+
+        delete_kv_preference(&conn, "monocode.colorScheme").unwrap();
+        let after_delete = list_kv_preferences(&conn).unwrap();
+        assert_eq!(after_delete.len(), 1);
+        assert_eq!(after_delete[0].key, "monocode.uiScale");
+
+        assert!(set_kv_preferences_batch(
+            &mut conn,
+            &[KvPreferenceWrite {
+                key: "".into(),
+                value_json: "\"bad\"".into(),
+            }],
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn board_state_roundtrip_link_and_column_preserve() {
+        let store = SessionStore::open_in_memory().unwrap();
+        let conn = store.conn.lock().unwrap();
+        assert!(list_board_state(&conn, None).unwrap().is_empty());
+
+        let linked = link_board_state_session(
+            &conn,
+            "github:issue:acme/app:42",
+            "github",
+            Some("/repo/app".into()),
+            Some("agent_working"),
+            "sess-42",
+            Some("/repo/app/.worktrees/gh-42".into()),
+        )
+        .unwrap();
+        assert_eq!(linked.board_column, "agent_working");
+        assert_eq!(linked.session_id.as_deref(), Some("sess-42"));
+        assert_eq!(
+            linked.worktree_cwd.as_deref(),
+            Some("/repo/app/.worktrees/gh-42")
+        );
+
+        // Moving columns preserves linked session_id and worktree_cwd
+        let moved = set_board_state_column(
+            &conn,
+            "github:issue:acme/app:42",
+            "github",
+            None,
+            "needs_review",
+        )
+        .unwrap();
+        assert_eq!(moved.board_column, "needs_review");
+        assert_eq!(moved.session_id.as_deref(), Some("sess-42"));
+        assert_eq!(
+            moved.worktree_cwd.as_deref(),
+            Some("/repo/app/.worktrees/gh-42")
+        );
+
+        // Project filtering includes matching project and unassigned items
+        set_board_state_column(&conn, "note:n-1", "note", None, "ready").unwrap();
+        set_board_state_column(
+            &conn,
+            "github:issue:other/repo:7",
+            "github",
+            Some("/repo/other".into()),
+            "done",
+        )
+        .unwrap();
+        let filtered = list_board_state(&conn, Some("/repo/app")).unwrap();
+        assert_eq!(filtered.len(), 2);
+
+        // Invalid column is rejected
+        assert!(set_board_state_column(&conn, "note:n-1", "note", None, "invalid_col",).is_err());
+
+        assert!(delete_board_state(&conn, "note:n-1").unwrap());
+        assert!(!delete_board_state(&conn, "note:n-1").unwrap());
     }
 }

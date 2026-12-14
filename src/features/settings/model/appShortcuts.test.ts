@@ -50,6 +50,9 @@ describe("resolveAppShortcut", () => {
     expect(
       resolveAppShortcut(key({ key: "b", metaKey: true, shiftKey: true })),
     ).toBe("App: Toggle Session Sidebar");
+    expect(
+      resolveAppShortcut(key({ key: "u", metaKey: true, shiftKey: true })),
+    ).toBe("App: Attention Queue");
   });
 
   it("ignores a chord while an IME is composing", () => {

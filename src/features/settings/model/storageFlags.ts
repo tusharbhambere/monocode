@@ -1,3 +1,5 @@
+import { schedulePreferencesMirror } from "./kvPreferences";
+
 export function readFlag(key: string): boolean | null {
   try {
     const raw = localStorage.getItem(key);
@@ -11,6 +13,7 @@ export function readFlag(key: string): boolean | null {
 export function writeFlag(key: string, value: boolean) {
   try {
     localStorage.setItem(key, value ? "1" : "0");
+    schedulePreferencesMirror();
   } catch {
     // private mode / quota
   }

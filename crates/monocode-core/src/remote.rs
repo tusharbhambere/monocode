@@ -1,12 +1,13 @@
 //! Remote host connections. The renderer receives machine metadata, never the
 //! saved bearer credential. Workspace requests never fall back to local calls.
 pub mod attachments;
+pub mod path_map;
 pub mod protocol;
 mod ssh;
 pub mod ssh_askpass;
 
+pub use ssh::{validate_target, JobView, Prompt, SshTarget, Tunnel as SshTunnel};
 use ssh::{Job, Tunnel, Tunnels};
-pub use ssh::{JobView, Prompt, SshTarget};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};

@@ -96,6 +96,7 @@ import { editorLint } from "../editor/editorLint";
 import { editorSearch } from "../editor/editorSearch";
 import { editorScrollbar } from "../editor/editorScrollbar";
 import { FilePreviewSearch } from "./FilePreviewSearch";
+import type { EditorSnapshot } from "../model/paneHibernation";
 
 type EditorNavigationRequest = EditorNavigation & { token: number };
 
@@ -108,6 +109,7 @@ type Props = {
   path: string;
   cwd: string;
   active: boolean;
+  hibernated?: boolean;
   showDiff?: boolean;
   navigation?: EditorNavigationRequest | null;
   onDirtyChange: (path: string, dirty: boolean) => void;
@@ -128,12 +130,20 @@ export function FileEditor({
   path,
   cwd,
   active,
+  hibernated = false,
   showDiff = false,
   navigation,
   onDirtyChange,
   onErrorCountChange,
   onOpenFile,
 }: Props) {
+  const snapshotRef = useRef<EditorSnapshot | null>(null);
+  const captureSnapshot = useCallback((snapshot: EditorSnapshot) => {
+    snapshotRef.current = snapshot;
+  }, []);
+  const clearSnapshot = useCallback(() => {
+    snapshotRef.current = null;
+  }, []);
   const [loadState, setLoadState] = useState<LoadState>({ status: "loading" });
   const [saveState, setSaveState] = useState<SaveState>({ status: "idle" });
   const [reloadKey, setReloadKey] = useState(0);
@@ -219,6 +229,14 @@ export function FileEditor({
   );
 
   useEffect(() => {
+    if (hibernated) {
+      if (!dirtyRef.current) {
+        loadGeneration.current += 1;
+        setLoadState({ status: "loading" });
+        setDraft("");
+      }
+      return;
+    }
     dirtyRef.current = false;
     pendingDiskRef.current = false;
     let cancelled = false;
@@ -240,10 +258,10 @@ export function FileEditor({
     return () => {
       cancelled = true;
     };
-  }, [applyDiskContent, path, reloadKey]);
+  }, [applyDiskContent, hibernated, path, reloadKey]);
 
   useEffect(() => {
-    if (!showDiff) {
+    if (hibernated || !showDiff) {
       setGitBase(null);
       return;
     }
@@ -312,13 +330,13 @@ export function FileEditor({
       unsubGit();
       unsubWatch();
     };
-  }, [cwd, path, reloadFromDisk, showDiff]);
+  }, [cwd, hibernated, path, reloadFromDisk, showDiff]);
 
   const gitDiff = gitBase?.path === path ? gitBase : null;
   const gitOriginal = gitDiff?.original ?? null;
 
   useEffect(() => {
-    if (loadState.status !== "ready") return;
+    if (hibernated || loadState.status !== "ready") return;
     let timer = 0;
     const stop = watchFile(path, () => {
       if (dirtyRef.current) {
@@ -334,7 +352,7 @@ export function FileEditor({
       window.clearTimeout(timer);
       stop();
     };
-  }, [loadState.status, path, reloadFromDisk]);
+  }, [hibernated, loadState.status, path, reloadFromDisk]);
 
   const save = useCallback(
     async (content: string) => {
@@ -415,6 +433,8 @@ export function FileEditor({
   const relativePath = path.startsWith(`${cwd}/`)
     ? path.slice(cwd.length + 1)
     : path;
+
+  if (hibernated) return null;
 
   if (loadState.status === "loading") {
     return (
@@ -505,6 +525,9 @@ export function FileEditor({
                     : undefined
                 }
                 onDocChange={setDraft}
+                initialSnapshot={snapshotRef.current}
+                onCaptureSnapshot={captureSnapshot}
+                onAppliedSnapshot={clearSnapshot}
               />
             </div>
           }
@@ -526,6 +549,9 @@ export function FileEditor({
           onStageGit={
             showDiff && gitDiff?.kind === "unstaged" ? stageGit : undefined
           }
+          initialSnapshot={snapshotRef.current}
+          onCaptureSnapshot={captureSnapshot}
+          onAppliedSnapshot={clearSnapshot}
         />
       )}
       <footer className="flex h-6 shrink-0 items-center border-t border-stroke px-2.5 font-mono text-[10.5px] text-content/40">
@@ -564,6 +590,9 @@ export function CodeMirrorEditor({
   onStageGit,
   onDocChange,
   formatOnSave = true,
+  initialSnapshot,
+  onCaptureSnapshot,
+  onAppliedSnapshot,
 }: {
   path: string;
   commentPath: string;
@@ -579,6 +608,9 @@ export function CodeMirrorEditor({
   onStageGit?: (contents: string) => Promise<void>;
   onDocChange?: (content: string) => void;
   formatOnSave?: boolean;
+  initialSnapshot?: EditorSnapshot | null;
+  onCaptureSnapshot?: (snapshot: EditorSnapshot) => void;
+  onAppliedSnapshot?: () => void;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
@@ -592,6 +624,12 @@ export function CodeMirrorEditor({
   const onStageGitRef = useRef(onStageGit);
   const canStage = onStageGit !== undefined;
   const onDocChangeRef = useRef(onDocChange);
+  const initialSnapshotRef = useRef(initialSnapshot);
+  initialSnapshotRef.current = initialSnapshot;
+  const onCaptureSnapshotRef = useRef(onCaptureSnapshot);
+  onCaptureSnapshotRef.current = onCaptureSnapshot;
+  const onAppliedSnapshotRef = useRef(onAppliedSnapshot);
+  onAppliedSnapshotRef.current = onAppliedSnapshot;
   const valueRef = useRef(value);
   const navigationTokenRef = useRef<number | undefined>(undefined);
   const pendingNavigationRef = useRef<EditorNavigationRequest | null>(null);
@@ -776,8 +814,18 @@ export function CodeMirrorEditor({
       }, FILE_EDITOR_AUTOSAVE_DELAY_MS);
     }
 
+    const initialSnap = initialSnapshotRef.current;
+    const maxOffset = valueRef.current.length;
+    const initialSelection = initialSnap
+      ? EditorSelection.single(
+          Math.min(Math.max(0, initialSnap.anchor), maxOffset),
+          Math.min(Math.max(0, initialSnap.head), maxOffset),
+        )
+      : undefined;
+
     view = new EditorView({
       doc: valueRef.current,
+      selection: initialSelection,
       parent: host,
       extensions: [
         minimalSetup,
@@ -861,6 +909,12 @@ export function CodeMirrorEditor({
     dirtyRef.current = false;
     viewRef.current = view;
     lockOverscroll(view.scrollDOM as HTMLDivElement);
+    if (initialSnap) {
+      onAppliedSnapshotRef.current?.();
+      requestAnimationFrame(() => {
+        if (!disposed) view.scrollDOM.scrollTop = initialSnap.scrollTop;
+      });
+    }
     if (showDiff) {
       if (gitOriginalRef.current) {
         setGitOriginal(view, gitOriginalRef.current);
@@ -885,6 +939,11 @@ export function CodeMirrorEditor({
     return () => {
       disposed = true;
       window.clearTimeout(autosaveTimer);
+      onCaptureSnapshotRef.current?.({
+        scrollTop: view.scrollDOM.scrollTop,
+        anchor: view.state.selection.main.anchor,
+        head: view.state.selection.main.head,
+      });
       onErrorCountChangeRef.current(0);
       lockOverscroll(null);
       viewRef.current = null;

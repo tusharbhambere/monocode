@@ -7,6 +7,7 @@ import {
   Inbox,
   PanelLeft,
   GitBranch,
+  Globe,
   Plus,
   Search,
   Settings,
@@ -15,6 +16,7 @@ import {
   X,
   Zap,
 } from "../../shared/ui/icons";
+import { requestOpenUpdateDialog, useUpdaterSnapshot } from "../model/updater";
 import {
   memo,
   useCallback,
@@ -43,6 +45,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { TerminalSpinner } from "../../features/sessions/ui/TerminalSpinner";
 import { TabLabel } from "../../shared/ui/TabLabel";
 import { WindowControls } from "./WindowControls";
+import { AttentionQueueButton } from "../../features/notifications/ui/AttentionQueueModal";
 import { PixelMascot } from "../../features/projects/ui/PixelMascot";
 import { MonoRailMascot } from "../../features/monos/ui/MonoRailMascot";
 import {
@@ -92,6 +95,8 @@ export type Tab = {
   busyHarnesses: HarnessId[];
   /** Harnesses with a finished response that has not been focused yet. */
   doneHarnesses?: HarnessId[];
+  /** Highest-priority pending human input in this tab, if any. */
+  attention?: "approval" | "question";
   /** Open file basenames, active files first. */
   files: string[];
   /** Split layout with more than one pane in this tab. */
@@ -155,6 +160,7 @@ type Props = {
   onToggleSessionSidebar?: () => void;
   onSelect: (id: string) => void;
   onNewTerminal?: () => void;
+  onOpenPreview?: () => void;
   /** Inset layout: a new session, from the end of the tabs. */
   onNewSession?: () => void;
   onOpenSettings?: () => void;
@@ -171,6 +177,9 @@ type Props = {
   onPinFile?: (fileId: string) => void;
   recents?: RecentProject[];
   onSelectProject?: (path: string) => void;
+  attentionCount?: number;
+  attentionHasUrgent?: boolean;
+  onOpenAttentionQueue?: () => void;
 };
 
 function sessionMeta(tab: Tab): string {
@@ -358,9 +367,19 @@ function TitleTabItem({
   const fileIcon = tab.files[0];
   const AppViewIcon = tab.appView ? APP_VIEW_ICONS[tab.appView] : null;
   const accessibleTooltip =
-    (tab.doneHarnesses?.length ?? 0) > 0
-      ? `${tooltip} · Response complete`
-      : tooltip;
+    tab.attention === "approval"
+      ? `${tooltip} · Awaiting approval`
+      : tab.attention === "question"
+        ? `${tooltip} · Question waiting`
+        : (tab.doneHarnesses?.length ?? 0) > 0
+          ? `${tooltip} · Response complete`
+          : tooltip;
+  const attentionRingClass =
+    tab.attention === "approval"
+      ? "ring-1 ring-amber-400/65"
+      : tab.attention === "question"
+        ? "ring-1 ring-accent/65"
+        : "";
 
   return (
     <div
@@ -412,7 +431,7 @@ function TitleTabItem({
           active
             ? "bg-selection text-content"
             : "text-content/50 hover:bg-content/5 hover:text-content"
-        }`}
+        } ${attentionRingClass}`}
       >
         {AppViewIcon ? (
           <AppViewIcon className="size-3.5 shrink-0" strokeWidth={1.75} />
@@ -766,6 +785,7 @@ function TitleBarComponent({
   onToggleSessionSidebar,
   onSelect,
   onNewTerminal,
+  onOpenPreview,
   onNewSession,
   onOpenSettings,
   onOpenInbox,
@@ -780,6 +800,9 @@ function TitleBarComponent({
   onPinFile,
   recents = [],
   onSelectProject,
+  attentionCount = 0,
+  attentionHasUrgent = false,
+  onOpenAttentionQueue,
 }: Props) {
   const trafficLightsVisible = useTrafficLightsVisible();
   const tabIds = tabs.map((tab) => tab.id);
@@ -1052,12 +1075,45 @@ function TitleBarComponent({
   // A Mono's own overview holds its changes; app views have none beside them.
   const rightPanelOff = !!mono || rightPanelUnavailable;
   const changesDot = rightPanelDot && !rightPanelOff;
+  const showAttentionPill =
+    Boolean(onOpenAttentionQueue) && attentionCount > 0;
+  const updater = useUpdaterSnapshot();
+  const hasPendingUpdate =
+    updater.phase === "available" ||
+    updater.phase === "downloading" ||
+    updater.phase === "ready";
+  const updateLabel =
+    updater.phase === "downloading"
+      ? `Downloading MonoCode ${updater.availableVersion ?? "update"}...`
+      : updater.phase === "ready"
+        ? `MonoCode ${updater.availableVersion ?? "update"} ready — Click to install`
+        : `MonoCode ${updater.availableVersion ?? "update"} available — Click to view`;
+
   const trailingControls =
+    hasPendingUpdate ||
+    showAttentionPill ||
+    Boolean(onOpenPreview) ||
     showTrailingActions ||
     showRightPanelToggle ||
     (mono && (onToggleMonoOverview || onOpenMonoSettings)) ||
     (!IS_MAC && !hideWindowControls) ? (
       <div className="flex h-full shrink-0 items-stretch">
+        {onOpenPreview ? (
+          <div className="flex items-center px-1">
+            <IconButton label="Open App Preview" onClick={onOpenPreview}>
+              <Globe className="size-3.5" strokeWidth={1.75} />
+            </IconButton>
+          </div>
+        ) : null}
+        {showAttentionPill && onOpenAttentionQueue ? (
+          <div className="flex items-center px-1.5">
+            <AttentionQueueButton
+              count={attentionCount}
+              hasUrgent={attentionHasUrgent}
+              onClick={onOpenAttentionQueue}
+            />
+          </div>
+        ) : null}
         {showRightPanelToggle ? (
           // Clear of the window's right edge, like the traffic lights' inset
           // on the left.
@@ -1095,6 +1151,26 @@ function TitleBarComponent({
             onOpenSettings={onOpenMonoSettings}
             className="px-3"
           />
+        ) : null}
+        {hasPendingUpdate ? (
+          <div className="flex items-center px-1">
+            <IconButton label={updateLabel} onClick={requestOpenUpdateDialog}>
+              <svg
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth={1.75}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className={`size-3.5 text-sky-400 ${updater.phase === "downloading" ? "animate-pulse" : ""}`}
+                aria-hidden="true"
+              >
+                <path d="M8 2.5v7.5" />
+                <path d="M4.75 7.25 8 10.5l3.25-3.25" />
+                <path d="M3 13.25h10" />
+              </svg>
+            </IconButton>
+          </div>
         ) : null}
         {showTrailingActions ? (
           <div className="flex items-center gap-0.5 px-2">

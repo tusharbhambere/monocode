@@ -1,5 +1,6 @@
 import { pathKey } from "../../../shared/lib/paths";
 import type { HarnessId } from "../../sessions/model/session";
+import { schedulePreferencesMirror } from "../../settings/model/kvPreferences";
 
 const ACCOUNTS_KEY = "monocode.providerAccounts.v1";
 const SELECTIONS_KEY = "monocode.providerAccountSelections.v1";
@@ -298,6 +299,7 @@ function readJson<T>(key: string, fallback: T): T {
 function writeJson(key: string, value: unknown): void {
   try {
     localStorage.setItem(key, JSON.stringify(value));
+    schedulePreferencesMirror();
   } catch {
     // A private or full storage area should not block the provider itself.
   }

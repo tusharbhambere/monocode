@@ -2,6 +2,7 @@ import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { hslToRgb, isHexColor, type Rgb } from "../../../shared/lib/colorUtils";
 import { IS_LINUX, IS_MAC } from "../../../platform/tauri/platform";
 import { readFlag, writeFlag } from "./storageFlags";
+import { schedulePreferencesMirror } from "./kvPreferences";
 import { applyUiScale, loadUiScale } from "./uiScale";
 import {
   WORKSPACE_THEME_DEFAULT,
@@ -204,6 +205,7 @@ function readNumber(key: string): number | null {
 function writeNumber(key: string, value: number) {
   try {
     localStorage.setItem(key, String(value));
+    schedulePreferencesMirror();
   } catch {
     // private mode / quota
   }
@@ -240,6 +242,7 @@ export function saveAccentColor(value: string | null) {
     const next = normalizeAccentColor(value);
     if (next == null) localStorage.removeItem(ACCENT_COLOR_KEY);
     else localStorage.setItem(ACCENT_COLOR_KEY, next);
+    schedulePreferencesMirror();
   } catch {
     // private mode / quota
   }
@@ -367,6 +370,7 @@ export function saveWorkspaceTheme(value: WorkspaceThemeId) {
     if (value === WORKSPACE_THEME_DEFAULT)
       localStorage.removeItem(WORKSPACE_THEME_KEY);
     else localStorage.setItem(WORKSPACE_THEME_KEY, value);
+    schedulePreferencesMirror();
   } catch {
     // private mode / quota
   }
@@ -456,6 +460,7 @@ export function loadThemePreference(): ThemePreference {
 export function saveThemePreference(value: ThemePreference) {
   try {
     localStorage.setItem(SCHEME_KEY, value);
+    schedulePreferencesMirror();
   } catch {
     // private mode / quota
   }
@@ -558,9 +563,7 @@ export function syncNativeGlass(scheme: ColorScheme) {
   const inset = insetLayoutActive() || loadInsetLayout();
   const enabled =
     scheme === "dark" &&
-    (inset
-      ? !IS_LINUX && loadInsetGlass()
-      : !IS_LINUX || loadBodyGlass());
+    (inset ? !IS_LINUX && loadInsetGlass() : IS_MAC || loadBodyGlass());
   const root = document.documentElement;
   const generation = ++glassSyncGeneration;
   const setWindow = () =>
@@ -730,6 +733,7 @@ export function saveChatBackgroundPath(value: string | null) {
   try {
     if (value) localStorage.setItem(CHAT_BACKGROUND_PATH_KEY, value);
     else localStorage.removeItem(CHAT_BACKGROUND_PATH_KEY);
+    schedulePreferencesMirror();
   } catch {
     // private mode / quota
   }
@@ -787,6 +791,7 @@ export function saveNewThreadBackgroundEffect(
 ) {
   try {
     localStorage.setItem(NEW_THREAD_BACKGROUND_EFFECT_KEY, effect);
+    schedulePreferencesMirror();
   } catch {
     // private mode / quota
   }
@@ -917,6 +922,7 @@ export function loadChatBackgroundScope(): ChatBackgroundScope {
 export function saveChatBackgroundScope(value: ChatBackgroundScope) {
   try {
     localStorage.setItem(CHAT_BACKGROUND_SCOPE_KEY, value);
+    schedulePreferencesMirror();
   } catch {
     // private mode / quota
   }
@@ -948,6 +954,7 @@ export function loadDiffPalette(): DiffPalette {
 export function saveDiffPalette(value: DiffPalette) {
   try {
     localStorage.setItem(DIFF_PALETTE_KEY, value);
+    schedulePreferencesMirror();
   } catch {
     // private mode / quota
   }
@@ -1013,6 +1020,7 @@ export function loadRightPanelTab(): RightPanelTab {
 export function saveRightPanelTab(value: RightPanelTab) {
   try {
     localStorage.setItem(RIGHT_PANEL_TAB_KEY, value);
+    schedulePreferencesMirror();
   } catch {
     /* storage unavailable */
   }
@@ -1044,6 +1052,7 @@ export function loadRightPanelTabOrder(): RightPanelTab[] {
 export function saveRightPanelTabOrder(value: RightPanelTab[]) {
   try {
     localStorage.setItem(RIGHT_PANEL_TAB_ORDER_KEY, JSON.stringify(value));
+    schedulePreferencesMirror();
   } catch {
     /* storage unavailable */
   }
@@ -1087,6 +1096,7 @@ export function loadSidebarTabOrder(): SidebarTabId[] {
 export function saveSidebarTabOrder(order: SidebarTabId[]) {
   try {
     localStorage.setItem(SIDEBAR_TAB_ORDER_KEY, JSON.stringify(order));
+    schedulePreferencesMirror();
   } catch {
     // private mode / quota
   }
@@ -1126,6 +1136,7 @@ export function saveTranscriptLayout(value: TranscriptLayout) {
   const next = isTranscriptLayout(value) ? value : TRANSCRIPT_LAYOUT_DEFAULT;
   try {
     localStorage.setItem(TRANSCRIPT_LAYOUT_KEY, next);
+    schedulePreferencesMirror();
   } catch {
     // private mode / quota
   }
@@ -1153,6 +1164,7 @@ export function loadChangesView(): ChangesView {
 export function saveChangesView(value: ChangesView) {
   try {
     localStorage.setItem(CHANGES_VIEW_KEY, value);
+    schedulePreferencesMirror();
   } catch {
     // private mode / quota
   }

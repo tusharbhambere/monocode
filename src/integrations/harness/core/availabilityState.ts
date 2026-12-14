@@ -19,6 +19,22 @@ let availability: HarnessAvailability = {
   hermes: false,
   antigravity: false,
   devin: false,
+  gemini: false,
+  copilot: false,
+  aider: false,
+  goose: false,
+  qwen: false,
+  amp: false,
+  cline: false,
+  kiro: false,
+  roo: false,
+  crush: false,
+  vibe: false,
+  kimi: false,
+  junie: false,
+  auggie: false,
+  qoder: false,
+  custom: false,
 };
 let version = 0;
 let probedAt = 0;
@@ -52,6 +68,10 @@ export function isHarnessAvailable(id: HarnessId): boolean {
 
 export function setHarnessAvailability(next: HarnessAvailability): void {
   availability = next;
+}
+
+export function setHarnessAvailable(id: HarnessId, ok: boolean): void {
+  availability = { ...availability, [id]: ok };
 }
 
 /** When the probe last finished, or `0` before the first probe. */

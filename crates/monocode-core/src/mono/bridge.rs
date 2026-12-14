@@ -27,6 +27,12 @@ sessions.draft {sessionId,prompt,project?}
 sessions.stop / sessions.archive / sessions.delete {sessionId,project?}
 worktrees.list {project?}
 worktrees.create {branch,base?,existing?,project?}
+worktrees.leasePort {worktreeCwd,repoRoot?,count?}
+pulses.spawn {role,prompt,cwd,harness?,model?,workspaceMode?,worktreeCwd?,budget?}
+pulses.list {parentId?,status?,includeCompleted?}
+pulses.get {pulseId}; pulses.gate {pulseIds,mode?,timeoutSeconds?,wakeOnBlocked?}
+pulses.ask {toPulseId,question,awaitReply?,timeoutSeconds?}; pulses.reply {messageId,answer}; pulses.inbox {pulseId?,unreadOnly?}
+pulses.steer {pulseId,text}; pulses.stop {pulseId}; pulses.respond {pulseId,requestId?,decision}; pulses.answer {pulseId,requestId?,answers}
 folders.list {project?}
 folders.move {sessionId,folderId?,newFolderName?,project?}
 notes.list {limit?,offset?}; notes.read {id}; notes.write {id?,title?,body?,tags?}

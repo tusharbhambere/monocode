@@ -370,6 +370,8 @@ fn supported_remote_method(method: &str) -> bool {
             | "sessions.delete"
             | "sessions.sync"
             | "sessions.syncChunk"
+            | "sessions.get"
+            | "events.read"
             | "commands.dispatch"
             | "attachments.upload"
             | "attachments.read"

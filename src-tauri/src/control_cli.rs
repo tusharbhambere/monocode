@@ -82,7 +82,7 @@ const ACTIONS: [&str; 12] = [
     "list", "delegate", "get", "steer", "message", "retry", "cancel", "wait", "review", "finish",
     "respond", "answer",
 ];
-const APP_ACTIONS: [&str; 32] = [
+const APP_ACTIONS: [&str; 46] = [
     "models.list",
     "sessions.list",
     "sessions.read",
@@ -94,6 +94,9 @@ const APP_ACTIONS: [&str; 32] = [
     "sessions.delete",
     "worktrees.list",
     "worktrees.create",
+    "worktrees.leasePort",
+    "preview.open",
+    "preview.snapshot",
     "folders.list",
     "folders.move",
     "notes.list",
@@ -115,6 +118,17 @@ const APP_ACTIONS: [&str; 32] = [
     "habits.run",
     "habits.remove",
     "chat.card",
+    "pulses.spawn",
+    "pulses.list",
+    "pulses.get",
+    "pulses.gate",
+    "pulses.ask",
+    "pulses.reply",
+    "pulses.inbox",
+    "pulses.steer",
+    "pulses.stop",
+    "pulses.respond",
+    "pulses.answer",
 ];
 const APP_USAGE: &str = r#"MonoCode app access — use in a thread enabled by /operator.
 
@@ -262,6 +276,31 @@ Actions:
                    "schedule":{"kind":"daily","time":"09:00"}}
                   choices accepts 1–4 options. A habit card is a suggestion;
                   the user must start it before it is scheduled.
+  worktrees.leasePort {"worktreeCwd":"...","repoRoot":"...","count":10}
+                  Reserve a collision-free localhost port range for a worktree
+                  (injected as MONOCODE_PORT and PORT).
+  preview.open   {"url":"http://localhost:4100","worktreeCwd":"...","reveal":true}
+                  Open or focus the embedded desktop App Preview pane (defaults
+                  to the active worktree's leased dev port when url is omitted).
+  preview.snapshot {"previewId":"...","url":"...","selector":"...","returnBase64":false}
+                  Capture a HiDPI PNG screenshot of an open preview (or crop
+                  to CSS selector) for visual verification. Returns {path,width,height}.
+  pulses.spawn   {"role":"frontend","title":"UI","cwd":".","prompt":"...",
+                  "harness":"claude","workspaceMode":"worktree",
+                  "budget":{"maxTurns":24,"timeoutSecs":900,"maxTokens":500000}}
+                  Spawn an autonomous child Pulse in monocode-daemon (survives
+                  GUI closes; supports isolated git worktree + port lease).
+  pulses.list    {"parentId":"...","status":"working|idle|blocked","includeCompleted":false}
+  pulses.get     {"pulseId":"..."}
+  pulses.gate    {"pulseIds":["..."],"mode":"all"|"any","timeoutSeconds":20,"wakeOnBlocked":true}
+                  Wait until child Pulses settle or hit a blocked approval/loop.
+  pulses.ask     {"toPulseId":"...","question":"...","awaitReply":false,"timeoutSeconds":20}
+  pulses.reply   {"messageId":"...","answer":"..."}
+  pulses.inbox   {"pulseId":"...","unreadOnly":true,"markRead":false}
+  pulses.steer   {"pulseId":"...","text":"..."}
+  pulses.stop    {"pulseId":"..."}
+  pulses.respond {"pulseId":"...","requestId":"...","decision":"allow"|"session"|"deny"}
+  pulses.answer  {"pulseId":"...","requestId":"...","answers":[["option"]]}
 
 The output is one JSON line: {"ok":true,"result":...} or {"ok":false,"error":"..."}.
 Use --input - to pass JSON on stdin. Never print MonoCode credentials.
@@ -391,7 +430,95 @@ fn sent(error: impl Into<String>) -> Failure {
     }
 }
 
+fn is_daemon_routed(action: &str) -> bool {
+    action.starts_with("pulses.") || action == "worktrees.leasePort"
+}
+
+fn enrich_daemon_input(action: &str, input: &Value) -> Value {
+    let mut next = input.clone();
+    if let Some(obj) = next.as_object_mut() {
+        if let Ok(self_pulse) = std::env::var("MONOCODE_PULSE_ID") {
+            let trimmed = self_pulse.trim();
+            if !trimmed.is_empty() {
+                if action == "pulses.spawn" && !obj.contains_key("parentPulseId") {
+                    obj.insert("parentPulseId".into(), json!(trimmed));
+                }
+                if matches!(action, "pulses.ask" | "pulses.reply")
+                    && !obj.contains_key("fromPulseId")
+                {
+                    obj.insert("fromPulseId".into(), json!(trimmed));
+                }
+            }
+        }
+    }
+    next
+}
+
+fn daemon_fallback_method(action: &str, app_mode: bool) -> Option<&'static str> {
+    if is_daemon_routed(action) {
+        return match action {
+            "pulses.spawn" => Some("pulses.spawn"),
+            "pulses.list" => Some("pulses.list"),
+            "pulses.get" => Some("pulses.get"),
+            "pulses.gate" => Some("pulses.gate"),
+            "pulses.ask" => Some("pulses.ask"),
+            "pulses.reply" => Some("pulses.reply"),
+            "pulses.inbox" => Some("pulses.inbox"),
+            "pulses.steer" => Some("pulses.steer"),
+            "pulses.stop" => Some("pulses.stop"),
+            "pulses.respond" => Some("pulses.respond"),
+            "pulses.answer" => Some("pulses.answer"),
+            "worktrees.leasePort" => Some("worktrees.leasePort"),
+            _ => None,
+        };
+    }
+    if app_mode {
+        match action {
+            "sessions.list" => Some("sessions.list"),
+            "notes.list" => Some("notes.list"),
+            "notes.read" => Some("notes.get"),
+            "notes.write" => Some("notes.upsert"),
+            _ => None,
+        }
+    } else {
+        match action {
+            "list" => Some("orchestrator.list"),
+            "get" => Some("orchestrator.get"),
+            "cancel" => Some("orchestrator.cancel"),
+            _ => None,
+        }
+    }
+}
+
+fn send_via_daemon(
+    action: &str,
+    input: &Value,
+    request_id: &str,
+    app_mode: bool,
+) -> Result<Value, Failure> {
+    let Some(method) = daemon_fallback_method(action, app_mode) else {
+        return Err(unsent(format!(
+            "Action '{action}' requires a live MonoCode window when not using daemon endpoints."
+        )));
+    };
+    let payload = enrich_daemon_input(action, input);
+    monocode_daemon::ctl::call_blocking(method, &payload, request_id, Duration::from_secs(40))
+        .map_err(unsent)
+}
+
 fn send(action: &str, input: &Value, request_id: &str, app_mode: bool) -> Result<Value, Failure> {
+    if app_mode && is_daemon_routed(action) {
+        // Inside an interactive Tauri session, reject unprivileged shells that were stripped of app tokens.
+        if std::env::var_os("MONOCODE_APP_ENDPOINT").is_some()
+            && std::env::var_os("MONOCODE_APP_TOKEN").is_none()
+        {
+            return Err(unsent(
+                "No MonoCode app permission for this session. Enable /operator first.",
+            ));
+        }
+        return send_via_daemon(action, input, request_id, true);
+    }
+
     let endpoint_key = if app_mode {
         "MONOCODE_APP_ENDPOINT"
     } else {
@@ -402,13 +529,16 @@ fn send(action: &str, input: &Value, request_id: &str, app_mode: bool) -> Result
     } else {
         "MONOCODE_CONTROL_TOKEN"
     };
-    let endpoint = std::env::var(endpoint_key).map_err(|_| {
-        unsent(if app_mode {
+    let Ok(endpoint) = std::env::var(endpoint_key) else {
+        if daemon_fallback_method(action, app_mode).is_some() {
+            return send_via_daemon(action, input, request_id, app_mode);
+        }
+        return Err(unsent(if app_mode {
             "No MonoCode app connection. Start this agent turn in MonoCode."
         } else {
             "No MonoCode connection. Confirm the Orchestrator proposal in MonoCode first."
-        })
-    })?;
+        }));
+    };
     let token = std::env::var(token_key)
         .map_err(|_| unsent("No MonoCode session credential. Start the agent from MonoCode."))?;
     let address: SocketAddr = endpoint
@@ -417,12 +547,17 @@ fn send(action: &str, input: &Value, request_id: &str, app_mode: bool) -> Result
     if !address.ip().is_loopback() {
         return Err(unsent("MonoCode control only connects to localhost"));
     }
-    let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(3))
-        .map_err(|error| {
-            unsent(format!(
+    let mut stream = match TcpStream::connect_timeout(&address, Duration::from_secs(3)) {
+        Ok(stream) => stream,
+        Err(error) => {
+            if daemon_fallback_method(action, app_mode).is_some() {
+                return send_via_daemon(action, input, request_id, app_mode);
+            }
+            return Err(unsent(format!(
                 "Cannot connect to MonoCode at {address}: {error}. The app may have restarted, or this agent's sandbox may be blocking localhost."
-            ))
-        })?;
+            )));
+        }
+    };
     stream
         .set_read_timeout(Some(Duration::from_secs(40)))
         .map_err(|e| unsent(e.to_string()))?;
@@ -727,5 +862,54 @@ mod tests {
         assert!(app_help().contains("only when the user asks"));
         assert!(app_help().contains("expectedHash"));
         assert!(app_help().contains("Habit runs and other sessions cannot change"));
+    }
+
+    #[test]
+    fn app_mode_exposes_pulse_orchestration_and_port_lease_actions() {
+        for (action, input) in [
+            (
+                "pulses.spawn",
+                r#"{"role":"api","cwd":".","prompt":"Run tests"}"#,
+            ),
+            ("pulses.list", r#"{"includeCompleted":true}"#),
+            ("pulses.get", r#"{"pulseId":"p1"}"#),
+            ("pulses.gate", r#"{"pulseIds":["p1"],"mode":"all"}"#),
+            ("pulses.ask", r#"{"toPulseId":"p1","question":"Status?"}"#),
+            ("pulses.reply", r#"{"messageId":"m1","answer":"Done"}"#),
+            ("pulses.inbox", r#"{"unreadOnly":true}"#),
+            ("pulses.steer", r#"{"pulseId":"p1","text":"Focus on API"}"#),
+            ("pulses.stop", r#"{"pulseId":"p1"}"#),
+            ("pulses.respond", r#"{"pulseId":"p1","decision":"allow"}"#),
+            ("pulses.answer", r#"{"pulseId":"p1","answers":[["yes"]]}"#),
+            ("worktrees.leasePort", r#"{"worktreeCwd":"."}"#),
+        ] {
+            assert!(matches!(
+                parse_args_for(&args(&[action, "--json", input]), true),
+                Ok(Parsed::Call(parsed_action, _, _)) if parsed_action == action
+            ));
+            assert!(app_help().contains(action), "help missing {action}");
+            assert!(is_daemon_routed(action));
+            assert!(daemon_fallback_method(action, true).is_some());
+        }
+    }
+
+    #[test]
+    fn app_mode_exposes_preview_open_and_snapshot_actions() {
+        for (action, input) in [
+            (
+                "preview.open",
+                r#"{"url":"http://localhost:4100","reveal":true}"#,
+            ),
+            (
+                "preview.snapshot",
+                r#"{"selector":".hero","returnBase64":false}"#,
+            ),
+        ] {
+            assert!(matches!(
+                parse_args_for(&args(&[action, "--json", input]), true),
+                Ok(Parsed::Call(parsed_action, _, _)) if parsed_action == action
+            ));
+            assert!(app_help().contains(action), "help missing {action}");
+        }
     }
 }

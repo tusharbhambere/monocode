@@ -14,6 +14,7 @@ import {
   shortcutTokens,
 } from "../../quick-composer/model/quickComposerShortcut";
 import { readFlag, writeFlag } from "./storageFlags";
+import { schedulePreferencesMirror } from "./kvPreferences";
 
 const SECTION_KEY = "monocode.settingsSection";
 
@@ -225,6 +226,12 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
     keywords: "update upgrade release what's new build changelog",
   },
   {
+    id: "auto-download-updates",
+    section: "general",
+    label: "Auto-download updates",
+    keywords: "update upgrade background silent automatic download release",
+  },
+  {
     id: "sounds",
     section: "general",
     label: "Sounds",
@@ -415,6 +422,24 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
     section: "chat",
     label: "Autocorrect",
     keywords: "spelling spell check autocorrect typo macos composer",
+  },
+  {
+    id: "composer-voice-dictation",
+    section: "chat",
+    label: "Voice dictation",
+    keywords: "voice mic microphone speech dictation dictate composer",
+  },
+  {
+    id: "composer-voice-engine",
+    section: "chat",
+    label: "Voice engine",
+    keywords: "voice engine whisper groq openai speech recognition windows dictation",
+  },
+  {
+    id: "composer-voice-language",
+    section: "chat",
+    label: "Speech language",
+    keywords: "voice language hindi hinglish english locale speech dictation",
   },
   {
     id: "composer-mascot",
@@ -645,6 +670,7 @@ export function loadSettingsSection(): SettingsSectionId {
 export function saveSettingsSection(id: SettingsSectionId) {
   try {
     localStorage.setItem(SECTION_KEY, id);
+    schedulePreferencesMirror();
   } catch {
     // private mode / quota
   }
@@ -682,6 +708,7 @@ export function loadFollowUpBehavior(): FollowUpBehavior {
 export function saveFollowUpBehavior(value: FollowUpBehavior) {
   try {
     localStorage.setItem(FOLLOW_UP_BEHAVIOR_KEY, value);
+    schedulePreferencesMirror();
   } catch {
     // private mode / quota
   }
@@ -704,6 +731,7 @@ export function loadFileTabMode(): FileTabMode {
 export function saveFileTabMode(value: FileTabMode) {
   try {
     localStorage.setItem(FILE_TAB_MODE_KEY, value);
+    schedulePreferencesMirror();
   } catch {
     // private mode / quota
   }
@@ -741,6 +769,7 @@ export function loadCollapsedProjectRailMode(): CollapsedProjectRailMode {
 export function saveCollapsedProjectRailMode(value: CollapsedProjectRailMode) {
   try {
     localStorage.setItem(COLLAPSED_PROJECT_RAIL_MODE_KEY, value);
+    schedulePreferencesMirror();
   } catch {
     // private mode / quota
   }
@@ -791,6 +820,7 @@ export function loadModelControls(): ModelControls {
 export function saveModelControls(value: ModelControls) {
   try {
     localStorage.setItem(MODEL_CONTROLS_KEY, value);
+    schedulePreferencesMirror();
   } catch {
     // private mode / quota
   }
@@ -813,6 +843,131 @@ export const COMPOSER_RUNNER_DEFAULT = true;
 
 /** Fired on `window` when the composer mascot setting flips. */
 export const COMPOSER_RUNNER_CHANGE_EVENT = "monocode:composer-runner-change";
+
+const VOICE_DICTATION_KEY = "monocode.voiceDictationEnabled";
+
+export const VOICE_DICTATION_DEFAULT = true;
+
+/** Fired on `window` when the composer voice dictation setting flips. */
+export const VOICE_DICTATION_CHANGE_EVENT = "monocode:voice-dictation-change";
+
+export function loadVoiceDictation(): boolean {
+  return readFlag(VOICE_DICTATION_KEY) ?? VOICE_DICTATION_DEFAULT;
+}
+
+export function saveVoiceDictation(value: boolean) {
+  writeFlag(VOICE_DICTATION_KEY, value);
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(
+    new CustomEvent<boolean>(VOICE_DICTATION_CHANGE_EVENT, { detail: value }),
+  );
+}
+
+export function subscribeVoiceDictation(onStoreChange: () => void) {
+  if (typeof window === "undefined") return () => {};
+  window.addEventListener(VOICE_DICTATION_CHANGE_EVENT, onStoreChange);
+  return () =>
+    window.removeEventListener(VOICE_DICTATION_CHANGE_EVENT, onStoreChange);
+}
+
+export type VoiceEngine = "auto" | "whisper";
+export const VOICE_ENGINE_DEFAULT: VoiceEngine = "auto";
+const VOICE_ENGINE_KEY = "monocode.voiceEngine";
+
+export const VOICE_LANGUAGE_DEFAULT = "en-US";
+const VOICE_LANGUAGE_KEY = "monocode.voiceLanguage";
+
+export const VOICE_WHISPER_ENDPOINT_DEFAULT =
+  "https://api.groq.com/openai/v1/audio/transcriptions";
+const VOICE_WHISPER_ENDPOINT_KEY = "monocode.voiceWhisperEndpoint";
+
+export const VOICE_WHISPER_MODEL_DEFAULT = "whisper-large-v3-turbo";
+const VOICE_WHISPER_MODEL_KEY = "monocode.voiceWhisperModel";
+
+const VOICE_WHISPER_API_KEY = "monocode.voiceWhisperApiKey";
+
+function readVoiceString(key: string, fallback: string): string {
+  if (typeof localStorage === "undefined") return fallback;
+  try {
+    const raw = localStorage.getItem(key);
+    return raw == null ? fallback : raw;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeVoiceString(key: string, value: string, fallback?: string) {
+  if (typeof localStorage === "undefined") return;
+  try {
+    if (fallback !== undefined && value === fallback && typeof localStorage.removeItem === "function") {
+      localStorage.removeItem(key);
+    } else {
+      localStorage.setItem(key, value);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function loadVoiceEngine(): VoiceEngine {
+  return readVoiceString(VOICE_ENGINE_KEY, VOICE_ENGINE_DEFAULT) === "whisper"
+    ? "whisper"
+    : "auto";
+}
+
+export function saveVoiceEngine(value: VoiceEngine) {
+  writeVoiceString(VOICE_ENGINE_KEY, value, VOICE_ENGINE_DEFAULT);
+}
+
+export function loadVoiceLanguage(): string {
+  return readVoiceString(VOICE_LANGUAGE_KEY, VOICE_LANGUAGE_DEFAULT);
+}
+
+export function saveVoiceLanguage(value: string) {
+  writeVoiceString(VOICE_LANGUAGE_KEY, value.trim(), VOICE_LANGUAGE_DEFAULT);
+}
+
+export function loadVoiceWhisperEndpoint(): string {
+  return (
+    readVoiceString(
+      VOICE_WHISPER_ENDPOINT_KEY,
+      VOICE_WHISPER_ENDPOINT_DEFAULT,
+    ).trim() || VOICE_WHISPER_ENDPOINT_DEFAULT
+  );
+}
+
+export function saveVoiceWhisperEndpoint(value: string) {
+  writeVoiceString(
+    VOICE_WHISPER_ENDPOINT_KEY,
+    value.trim(),
+    VOICE_WHISPER_ENDPOINT_DEFAULT,
+  );
+}
+
+export function loadVoiceWhisperModel(): string {
+  return (
+    readVoiceString(
+      VOICE_WHISPER_MODEL_KEY,
+      VOICE_WHISPER_MODEL_DEFAULT,
+    ).trim() || VOICE_WHISPER_MODEL_DEFAULT
+  );
+}
+
+export function saveVoiceWhisperModel(value: string) {
+  writeVoiceString(
+    VOICE_WHISPER_MODEL_KEY,
+    value.trim(),
+    VOICE_WHISPER_MODEL_DEFAULT,
+  );
+}
+
+export function loadVoiceWhisperApiKey(): string {
+  return readVoiceString(VOICE_WHISPER_API_KEY, "").trim();
+}
+
+export function saveVoiceWhisperApiKey(value: string) {
+  writeVoiceString(VOICE_WHISPER_API_KEY, value.trim(), "");
+}
 
 export function loadComposerRunner(): boolean {
   return readFlag(COMPOSER_RUNNER_KEY) ?? COMPOSER_RUNNER_DEFAULT;
@@ -932,6 +1087,7 @@ export function saveQuickComposerShortcut(value: string) {
   const shortcut = validateKeybindingShortcut(QUICK_COMPOSER_COMMAND, value);
   try {
     localStorage.setItem(QUICK_COMPOSER_SHORTCUT_KEY, shortcut);
+    schedulePreferencesMirror();
   } catch {
     // private mode / quota
   }
@@ -1035,6 +1191,7 @@ export function saveDiffViewer(value: DiffViewer) {
   const next = isDiffViewer(value) ? value : DIFF_VIEWER_DEFAULT;
   try {
     localStorage.setItem(DIFF_VIEWER_KEY, next);
+    schedulePreferencesMirror();
   } catch {
     // private mode / quota
   }
@@ -1128,6 +1285,7 @@ export function loadIdleAgentLimit(): IdleAgentLimit {
 export function saveIdleAgentLimit(value: IdleAgentLimit) {
   try {
     localStorage.setItem(IDLE_AGENT_LIMIT_KEY, String(value));
+    schedulePreferencesMirror();
   } catch {
     // private mode / quota
   }
@@ -1150,6 +1308,7 @@ export type KeybindingRow = {
 export const KEYBINDINGS: KeybindingRow[] = [
   { command: "App: Settings", keys: `${MOD},`, when: "Always" },
   { command: "App: Search", keys: `${MOD}K`, when: "Always" },
+  { command: "App: Attention Queue", keys: `${MOD}${SHIFT}U`, when: "Always" },
   { command: "App: Go to File", keys: `${MOD}P`, when: "Always" },
   { command: "App: Command Palette", keys: `${MOD}${SHIFT}P`, when: "Always" },
   { command: "App: Find in Files", keys: `${MOD}${SHIFT}F`, when: "Always" },
@@ -1431,6 +1590,7 @@ export function saveKeybindingOverride(
     } else {
       localStorage.removeItem(KEYBINDING_OVERRIDES_KEY);
     }
+    schedulePreferencesMirror();
   } catch {
     throw new Error("Could not save shortcuts");
   }

@@ -1,4 +1,5 @@
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { schedulePreferencesMirror } from "./kvPreferences";
 
 const UI_SCALE_KEY = "monocode.uiScale";
 
@@ -44,6 +45,7 @@ export function saveUiScale(value: number) {
   const next = normalizeUiScale(value);
   try {
     localStorage.setItem(UI_SCALE_KEY, String(next));
+    schedulePreferencesMirror();
   } catch {
     // private mode / quota
   }

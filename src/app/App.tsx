@@ -1,6 +1,14 @@
 import { recoverMobileUsage } from "../features/mobile/model/mobileUsageLimit";
 import { sessionConversationPage } from "../features/agent-app/model/sessionConversation";
 import { useMobileWorkspace } from "../features/mobile/hooks/useMobileWorkspace";
+import {
+  handleMobileMonoCreate,
+  handleMobileMonoDocument,
+  handleMobileMonoFile,
+  handleMobileMonoProfile,
+  handleMobileMonoSaveFile,
+  handleMobileMonoUpdate,
+} from "../features/mobile/model/mobileMono";
 import { hasMobileAttachments, mobileAttachments } from "../features/mobile/model/mobileAttachments";
 import {
   applyMobileChoice,
@@ -81,6 +89,7 @@ import {
   prepareOrchestrationWorkerDetails,
   releaseOrchestrationWorker,
 } from "../features/orchestration/model/orchestrationWorkspace";
+import { daemonPulsesStore } from "../features/orchestration/model/daemonPulses";
 import {
   OrchestrationActions,
   OrchestrationWorkers,
@@ -109,6 +118,7 @@ import { ApprovalToasts } from "../features/sessions/ui/ApprovalToasts";
 import { ResourcePressureNotice } from "../features/notifications/ui/ResourcePressureNotice";
 import { HarnessUpdateNotice } from "../features/providers/ui/HarnessUpdateNotice";
 import { NewLayoutNotice } from "./shell/NewLayoutNotice";
+import { UpdateDialog } from "./shell/UpdateDialog";
 import { WhatsNewDialog } from "./shell/WhatsNewDialog";
 import { ProviderSignInDialog } from "../features/sessions/ui/ProviderSignInDialog";
 import {
@@ -163,6 +173,7 @@ import {
   assertWorktreeFilesClosed,
   createOrchestrationWorktree,
   createWorktree,
+  createWorktreeNonInteractive,
   detachSessionWorktree,
   checkWorktreeRemoval,
   listWorktrees,
@@ -178,6 +189,29 @@ import {
   worktreeSessionIds,
   type Worktree,
 } from "../features/source-control/model/worktrees";
+import {
+  boardCardBranchName,
+  linkBoardStateSession,
+  type BoardCard,
+  type BoardLiveSessionInfo,
+} from "../features/inbox/model/kanbanBoard";
+import {
+  harnessSupportsAttachments,
+  hasPendingApproval,
+} from "../features/sessions/model/session";
+import {
+  deriveRaceEntryStatus,
+  planWinnerSelection,
+  pruneRaceLosers,
+  raceBranchName,
+  type RaceCandidateTarget,
+  type RaceEntry,
+  type RaceGroup,
+} from "../features/sessions/model/abRace";
+import { RaceCompareBar } from "../features/sessions/ui/RaceCompareBar";
+import { gitDiffStats } from "../platform/tauri/fs";
+import { WorktreeHookStatusBanner } from "../features/source-control/ui/WorktreeHookStatusBanner";
+import { WorktreeHookTrustDialog } from "../features/source-control/ui/WorktreeHookTrustDialog";
 import { UsageFooter } from "./shell/UsageFooter";
 import { useProjectBranches } from "../features/source-control/hooks/useProjectBranches";
 import { useInboxActivity } from "../features/inbox/hooks/useInboxUnseen";
@@ -206,6 +240,7 @@ import {
   loadProjectSidebarTab,
   saveProjectSidebarTab,
 } from "../features/settings/model/projectSidebarTab";
+import { killPty } from "../platform/tauri/pty";
 import { HAS_NATIVE_GLASS, IS_MAC } from "../platform/tauri/platform";
 import {
   applyUiScale,
@@ -217,7 +252,14 @@ import {
 } from "../features/settings/model/uiScale";
 import { resolveZoomKeybinding } from "../features/settings/model/zoomKeybinding";
 import { resolveAppShortcut } from "../features/settings/model/appShortcuts";
-import { runUpdateFlow } from "./model/updater";
+import {
+  getUpdaterSnapshot,
+  readAppVersion,
+  registerBeforeUpdateInstall,
+  runUpdateFlow,
+  startUpdaterMonitor,
+  subscribeUpdateDialogOpen,
+} from "./model/updater";
 import {
   displayAttachments,
   prepareAttachments,
@@ -261,6 +303,7 @@ import {
   openChangesTab,
   openCommitTab,
   newAgentTab,
+  newAppPreviewTab,
   openEditorTab,
   openSessionChangesTab,
   pinEditorFile,
@@ -284,6 +327,8 @@ import {
   type WorkspaceTab,
 } from "../features/workspace/model/layout";
 import {
+  DEFAULT_CHANGELOG_FLOOR,
+  releaseHistorySince,
   releaseNotesForVersion,
   releaseNotesTitle,
 } from "./model/releaseNotes";
@@ -485,9 +530,18 @@ import {
 import { applyAddToChatRequest } from "../features/sessions/model/addChatToWorkspace";
 import { newWorkspaceSession } from "./model/newWorkspaceSession";
 import {
+  ADD_ELEMENT_TO_CHAT_EVENT,
   ADD_TO_CHAT_EVENT,
   type AddToChatRequest,
 } from "../features/sessions/model/quoteDraft";
+import {
+  formatElementPromptBlock,
+  type UiElementContext,
+} from "../features/preview/model/elementContext";
+import {
+  normalizePreviewUrl,
+  previewCapture,
+} from "../features/preview/model/preview";
 import { createSessionRemover } from "../features/sessions/model/sessionRemoval";
 import { shouldGenerateSessionTitle } from "../features/sessions/model/sessionTitle";
 import {
@@ -578,7 +632,10 @@ import {
 } from "../features/sessions/ui/TranscriptPool";
 import { syncDockBadge } from "../features/notifications/model/dockBadge";
 import { liveAgentsFromSessions } from "../features/sessions/model/liveAgents";
-import { hiddenApprovalNotices } from "../features/notifications/model/approvalToast";
+import {
+  hiddenApprovalNotices,
+  pendingApprovalForSession,
+} from "../features/notifications/model/approvalToast";
 import { useSessionReminders } from "../features/notifications/hooks/useSessionReminders";
 import { ReminderNotices } from "../features/sessions/ui/ReminderNotices";
 import { useUnseenFinishedSessions } from "../features/sessions/hooks/useUnseenFinishedSessions";
@@ -591,6 +648,16 @@ import {
   setWindowFocused,
 } from "../features/notifications/model/notifications";
 import { useInputNotifications } from "../features/notifications/hooks/useInputNotifications";
+import {
+  attentionTabsById,
+  buildAttentionQueue,
+  type AttentionTarget,
+} from "../features/notifications/model/attentionQueue";
+import { AttentionQueueModal } from "../features/notifications/ui/AttentionQueueModal";
+import {
+  getFailedPrChecksSnapshots,
+  subscribeFailedPrChecks,
+} from "../features/inbox/model/githubPrChecks";
 import { archiveFocusedSession } from "../features/sessions/model/archiveShortcut";
 import {
   adjacentItemId,
@@ -837,6 +904,7 @@ import {
 } from "../features/workspace/model/workspaceSnapshot";
 import type { InstalledUpdate } from "./model/updateNotice";
 import {
+  abortQuit,
   bindResumedSessions,
   closeBusyWindow,
   closeCurrentWindow,
@@ -846,6 +914,7 @@ import {
   isAppQuitting,
   persistLiveTranscripts,
   persistQuitState,
+  prepareWorkspaceForUpdateInstall,
   reapWindowRuntime,
   setQuitWorkspace,
   type ResumedWorkspace,
@@ -1056,6 +1125,12 @@ function filesInWorkspaceTabs(tabs: readonly WorkspaceTab[]): FilePaneTab[] {
 /** Stable empty tab list for the title bar while a Mono is in full view. */
 const NO_TITLE_TABS: [] = [];
 
+/**
+ * The toast column clears the Windows chrome: the 28px menu bar plus the 40px
+ * title bar that holds the window controls, then the 12px window inset.
+ */
+const TOAST_BASE_TOP = IS_MAC ? 12 : 80;
+
 /** Native sheet. `window.confirm` is swallowed when a macOS menu accelerator fires. */
 function confirmDiscardUnsaved(message: string): Promise<boolean> {
   return ask(message, { title: "MonoCode", kind: "warning" });
@@ -1081,6 +1156,7 @@ function titleTabsEqual(a: TitleTab[], b: TitleTab[]): boolean {
       tab.busyHarnesses.join("\u0000") === other.busyHarnesses.join("\u0000") &&
       (tab.doneHarnesses ?? []).join("\u0000") ===
         (other.doneHarnesses ?? []).join("\u0000") &&
+      tab.attention === other.attention &&
       tab.files.join("\u0000") === other.files.join("\u0000") &&
       tab.multiPane === other.multiPane &&
       tab.fileFocused === other.fileFocused &&
@@ -1445,7 +1521,22 @@ function Workspace({
     automations: false,
   });
   const [updateNotice, setUpdateNotice] = useState(installedUpdate);
-  const [whatsNewVersion, setWhatsNewVersion] = useState<string | null>(null);
+  const [whatsNew, setWhatsNew] = useState<{
+    version: string;
+    previousVersion?: string | null;
+    notes?: string | null;
+  } | null>(() =>
+    installedUpdate
+      ? {
+          version: installedUpdate.version,
+          previousVersion: installedUpdate.previousVersion ?? null,
+          notes: installedUpdate.notes ?? null,
+        }
+      : null,
+  );
+  const [updateDialogOpen, setUpdateDialogOpen] = useState(false);
+  const updateDialogOpenRef = useRef(false);
+  updateDialogOpenRef.current = updateDialogOpen;
   const monosEnabled = useSyncExternalStore(
     subscribeMonosEnabled,
     loadMonosEnabled,
@@ -1715,8 +1806,8 @@ function Workspace({
   const sessionNavigationIdsRef = useRef<readonly string[]>([]);
   const filePickerOpenRef = useRef(filePickerOpen);
   filePickerOpenRef.current = filePickerOpen;
-  const whatsNewVersionRef = useRef(whatsNewVersion);
-  whatsNewVersionRef.current = whatsNewVersion;
+  const whatsNewRef = useRef(whatsNew);
+  whatsNewRef.current = whatsNew;
   useEffect(() => {
     const liveSessionIds = new Set(sessions.map((session) => session.id));
     for (const [key, request] of btwRequestsRef.current) {
@@ -2095,8 +2186,38 @@ function Workspace({
     };
 
     window.addEventListener(ADD_TO_CHAT_EVENT, openSessionForAddToChat);
-    return () =>
+    const openSessionForElement = (event: Event) => {
+      if (event.defaultPrevented) return;
+      const element = (event as CustomEvent<UiElementContext>).detail;
+      if (!element) return;
+      const text = formatElementPromptBlock(element);
+      const result = applyAddToChatRequest({
+        sessions: sessionsRef.current,
+        tabs: tabsRef.current,
+        activeTabId: activeTabIdRef.current,
+        projectCwd: projectCwdRef.current,
+        fallbackCwd: sessionDefaults?.cwd,
+        defaultRuntimeMode: sessionDefaults?.runtimeMode,
+        text,
+        mode: "plain",
+      });
+      if (!result) return;
+      sessionsRef.current = result.sessions;
+      tabsRef.current = result.tabs;
+      setSessions(result.sessions);
+      setTabs(result.tabs);
+      setActiveTabId(result.activeTabId);
+      setProjectTerminalFocused(false);
+      setComposerFocused(true);
+    };
+    window.addEventListener(ADD_ELEMENT_TO_CHAT_EVENT, openSessionForElement);
+    return () => {
       window.removeEventListener(ADD_TO_CHAT_EVENT, openSessionForAddToChat);
+      window.removeEventListener(
+        ADD_ELEMENT_TO_CHAT_EVENT,
+        openSessionForElement,
+      );
+    };
   }, [sessionDefaults?.cwd, sessionDefaults?.runtimeMode]);
 
   const activeSkillContext = active
@@ -2416,7 +2537,37 @@ function Workspace({
   );
   const [reminderNoticesHeight, setReminderNoticesHeight] = useState(0);
   const [harnessUpdateHeight, setHarnessUpdateHeight] = useState(0);
+  const [approvalToastsHeight, setApprovalToastsHeight] = useState(0);
   const [newLayoutNoticeHeight, setNewLayoutNoticeHeight] = useState(0);
+  const [attentionQueueOpen, setAttentionQueueOpen] = useState(false);
+  const failedPrChecks = useSyncExternalStore(
+    subscribeFailedPrChecks,
+    getFailedPrChecksSnapshots,
+    getFailedPrChecksSnapshots,
+  );
+  const attentionQueue = useMemo(
+    () =>
+      buildAttentionQueue({
+        sessions: promptableSessions,
+        tabs,
+        unseenFinishedIds,
+        failedPrChecks,
+      }),
+    [promptableSessions, tabs, unseenFinishedIds, failedPrChecks],
+  );
+  const attentionTabs = useMemo(
+    () => attentionTabsById(attentionQueue),
+    [attentionQueue],
+  );
+  const attentionHasUrgent = useMemo(
+    () =>
+      attentionQueue.some(
+        (item) =>
+          item.priority === "awaiting_approval" ||
+          item.priority === "awaiting_question",
+      ),
+    [attentionQueue],
+  );
   // The footer's slot for the resource pressure chip. Monitoring continues
   // while the footer is hidden.
   const [pressureChipHost, setPressureChipHost] =
@@ -2961,17 +3112,45 @@ function Workspace({
     [active?.id, appendTab],
   );
 
-  const onOpenWhatsNew = useCallback((version: string) => {
-    const document = releaseNotesForVersion(version);
-    if (!document) {
-      void message(
-        "Release notes for this version are not available in this build.",
-        { title: "MonoCode" },
-      );
+  const onOpenWhatsNew = useCallback(
+    (version: string) => {
+      const document = releaseNotesForVersion(version);
+      const matchingNotice =
+        updateNotice?.version === version ? updateNotice : null;
+      const inPulseHistory = releaseHistorySince(
+        DEFAULT_CHANGELOG_FLOOR,
+      ).some((entry) => entry.version === version);
+      if (!document && !inPulseHistory && !matchingNotice?.notes) {
+        void message(
+          "Release notes for this version are not available in this build.",
+          { title: "MonoCode" },
+        );
+        return;
+      }
+      setWhatsNew({
+        version: document?.source.version ?? version,
+        previousVersion: matchingNotice?.previousVersion ?? null,
+        notes: matchingNotice?.notes ?? null,
+      });
+    },
+    [updateNotice],
+  );
+
+  const onOpenWhatsNewFromMenu = useCallback(() => {
+    const snapshotVersion = getUpdaterSnapshot().currentVersion;
+    if (snapshotVersion && snapshotVersion !== "…") {
+      onOpenWhatsNew(snapshotVersion);
       return;
     }
-    setWhatsNewVersion(document.source.version);
-  }, []);
+    void readAppVersion().then((version) => {
+      if (version && version !== "…" && version !== "0.0.0") {
+        onOpenWhatsNew(version);
+        return;
+      }
+      const latest = releaseHistorySince(DEFAULT_CHANGELOG_FLOOR)[0]?.version;
+      if (latest) onOpenWhatsNew(latest);
+    });
+  }, [onOpenWhatsNew]);
 
   const createWorkspaceTab = useCallback(
     (cwd: string, focus?: WorktreeFocus) => {
@@ -3105,6 +3284,99 @@ function Workspace({
       projectCwd,
     ],
   );
+
+  const onStartBoardAgent = useCallback(
+    async (card: BoardCard, options: { useWorktree: boolean }) => {
+      const baseCwd =
+        card.projectPath || active?.cwd || sessionDefaults?.cwd || projectCwd;
+      let worktreeCwd: string | undefined;
+      let branch: string | undefined;
+
+      if (options.useWorktree && baseCwd && baseCwd !== "~") {
+        try {
+          const tree = await createWorktree(
+            baseCwd,
+            boardCardBranchName(card),
+            "HEAD",
+            false,
+          );
+          worktreeCwd = tree.path;
+          branch = tree.branch ?? undefined;
+        } catch {
+          // Graceful fallback to project dir if worktree creation fails or repo is not git.
+        }
+      }
+
+      const sessionCwd = worktreeCwd || baseCwd;
+      setInboxViewOpen(false);
+      setNotesViewOpen(false);
+      setAutomationsViewOpen(false);
+      setSidebarTab("sessions", baseCwd);
+
+      let session = newDefaultSession(baseCwd, sessionDefaults?.runtimeMode);
+      if (card.kind === "inbox" && card.inboxItem) {
+        const item = card.inboxItem;
+        const description = await inboxTrackerDescription(item);
+        const linkedWorkItem = linkedWorkItemFromInboxItem(item);
+        session = {
+          ...session,
+          title: `${card.refLabel} ${item.title}`,
+          inboxCard: inboxComposerCard(item, description),
+          ...(linkedWorkItem ? { linkedWorkItem } : {}),
+        };
+      } else if (card.kind === "note" && card.note) {
+        const note = card.note;
+        session = {
+          ...session,
+          ...(note.title.trim() ? { title: note.title.trim() } : {}),
+          noteCard: {
+            id: note.id,
+            slug: note.slug,
+            title: note.title,
+            body: note.body,
+            ...(note.sourceCwd ? { sourceCwd: note.sourceCwd } : {}),
+          },
+        };
+      }
+
+      if (worktreeCwd) {
+        session = {
+          ...session,
+          cwd: sessionCwd,
+          worktreeCwd,
+          ...(branch ? { branch } : {}),
+        };
+      }
+
+      const tab = newTab(session.id);
+      setSessions((prev) => [...prev, session]);
+      appendTab(tab, baseCwd);
+      setActiveTabId(tab.id);
+      setComposerFocused(true);
+
+      void linkBoardStateSession({
+        itemKey: card.itemKey,
+        source: card.source,
+        projectId: card.projectPath ?? baseCwd,
+        boardColumn: "agent_working",
+        sessionId: session.id,
+        worktreeCwd,
+      }).catch(() => {});
+    },
+    [
+      active?.cwd,
+      appendTab,
+      projectCwd,
+      sessionDefaults?.cwd,
+      sessionDefaults?.runtimeMode,
+    ],
+  );
+
+  const onOpenBoardNote = useCallback(() => {
+    setInboxViewOpen(false);
+    setAutomationsViewOpen(false);
+    setNotesViewOpen(true);
+  }, []);
 
   useEffect(() => {
     const onAdd = (event: Event) => {
@@ -3422,6 +3694,38 @@ function Workspace({
     void confirmCloseTerminals(closingFiles).then((ok) => ok && finishClose());
   }, []);
 
+  const onUpdateAppPreviewUrl = useCallback(
+    (previewId: string, url: string) => {
+      setTabs((prev) =>
+        prev.map((tab) => {
+          let changed = false;
+          const editorPanes = tab.editorPanes.map((pane) => {
+            let paneChanged = false;
+            const files = pane.files.map((file) => {
+              if (!file.appPreview || file.appPreview.id !== previewId) {
+                return file;
+              }
+              if (file.appPreview.url === url) return file;
+              paneChanged = true;
+              return {
+                ...file,
+                appPreview: {
+                  ...file.appPreview,
+                  url,
+                },
+              };
+            });
+            if (!paneChanged) return pane;
+            changed = true;
+            return { ...pane, files };
+          });
+          return changed ? { ...tab, editorPanes } : tab;
+        }),
+      );
+    },
+    [],
+  );
+
   const onTerminalMetaChange = useCallback(
     (fileId: string, patch: TerminalMetaPatch) => {
       setProjectTerminals((prev) => patchProjectTerminals(prev, fileId, patch));
@@ -3534,6 +3838,7 @@ function Workspace({
           rememberRemoteSession(sessionId);
           rememberRemotePendingWorktree(sessionId);
         }
+        for (const file of terminals) void killPty(file.id);
         setDirtyFiles((prev) => {
           const updated = new Set(prev);
           for (const file of closingFiles) updated.delete(file.id);
@@ -3633,6 +3938,7 @@ function Workspace({
           rememberRemoteSession(sessionId);
           rememberRemotePendingWorktree(sessionId);
         }
+        for (const file of terminals) void killPty(file.id);
         setDirtyFiles((prev) => {
           const next = new Set(prev);
           for (const file of closingFiles) next.delete(file.id);
@@ -3692,6 +3998,7 @@ function Workspace({
         isFilesystemTab(file) && dirtyFilesRef.current.has(fileId);
 
       const finishClose = () => {
+        if (file.terminal) void killPty(fileId);
         const files = pane.files.filter((entry) => entry.id !== fileId);
         let nextFocus = tab.focusedId;
         let nextLayout = tab.layout;
@@ -3828,6 +4135,7 @@ function Workspace({
     const terminals = closingFiles.filter((file) => file.terminal);
 
     const finishClose = () => {
+      for (const terminal of terminals) void killPty(terminal.id);
       setTabs((prev) =>
         prev.map((entry) => {
           if (entry.id !== tab.id) return entry;
@@ -5921,7 +6229,8 @@ function Workspace({
             automationsViewOpenRef.current ||
             settingsOpenRef.current ||
             filePickerOpenRef.current ||
-            whatsNewVersionRef.current,
+            whatsNewRef.current ||
+            updateDialogOpenRef.current,
           ),
         },
         (sessionId) => {
@@ -6914,6 +7223,156 @@ function Workspace({
       })();
     },
     [activateTab, insertBesideActive, closeMonoView],
+  );
+
+  const openAppPreview = useCallback(
+    async (options?: {
+      url?: string;
+      worktreeCwd?: string;
+      reveal?: boolean;
+    }): Promise<{ previewId: string; url: string; title?: string }> => {
+      const targetWorktree = options?.worktreeCwd?.trim() || projectCwdRef.current;
+      let resolvedUrl = options?.url ? normalizePreviewUrl(options.url) : null;
+      if (options?.url && !resolvedUrl) {
+        throw new Error(
+          `Invalid preview URL "${options.url}"; only http:// and https:// URLs are supported.`,
+        );
+      }
+      if (!resolvedUrl) {
+        let port = 4100;
+        try {
+          if (targetWorktree && targetWorktree !== "~") {
+            const lease = await daemonPulsesStore.leaseWorktreePort(
+              targetWorktree,
+              projectCwdRef.current,
+            );
+            port = lease.portStart;
+          }
+        } catch {
+          port = 4100;
+        }
+        resolvedUrl = `http://localhost:${port}/`;
+      }
+
+      const existingTab = tabsRef.current.find((entry) =>
+        entry.editorPanes.some((pane) =>
+          pane.files.some(
+            (file) =>
+              file.appPreview &&
+              (file.appPreview.url === resolvedUrl ||
+                (options?.worktreeCwd &&
+                  file.appPreview.worktreeCwd === options.worktreeCwd)),
+          ),
+        ),
+      );
+      if (existingTab) {
+        const matchedPane = existingTab.editorPanes.find((pane) =>
+          pane.files.some(
+            (file) =>
+              file.appPreview &&
+              (file.appPreview.url === resolvedUrl ||
+                (options?.worktreeCwd &&
+                  file.appPreview.worktreeCwd === options.worktreeCwd)),
+          ),
+        );
+        const matchedFile = matchedPane?.files.find((f) => f.appPreview);
+        if (matchedPane && matchedFile?.appPreview) {
+          if (options?.reveal !== false) {
+            activateTab(existingTab.id, matchedPane.id);
+          }
+          return {
+            previewId: matchedFile.appPreview.id,
+            url: matchedFile.appPreview.url,
+            title: matchedFile.appPreview.title,
+          };
+        }
+      }
+
+      const file = newAppPreviewTab(resolvedUrl, targetWorktree, {
+        worktreeCwd: options?.worktreeCwd,
+        projectCwd: projectCwdRef.current,
+      });
+      const currentTab = tabsRef.current.find(
+        (entry) => entry.id === activeTabIdRef.current,
+      );
+      if (currentTab) {
+        const nextTab = openEditorTab(currentTab, file, {
+          split: "right",
+          pin: true,
+        });
+        setTabs((prev) =>
+          prev.map((entry) => (entry.id === nextTab.id ? nextTab : entry)),
+        );
+        if (options?.reveal !== false) {
+          const pane = nextTab.editorPanes.find((p) =>
+            p.files.some((f) => f.id === file.id),
+          );
+          if (pane) activateTab(nextTab.id, pane.id);
+        }
+      } else {
+        const created = newEditorWorkspaceTab(file);
+        setTabs((prev) => [...prev, created]);
+        if (options?.reveal !== false) {
+          setActiveTabId(created.id);
+        }
+      }
+      return {
+        previewId: file.appPreview!.id,
+        url: resolvedUrl,
+        title: file.appPreview?.title,
+      };
+    },
+    [activateTab],
+  );
+
+  const snapshotAppPreview = useCallback(
+    async (options: {
+      previewId?: string;
+      url?: string;
+      selector?: string;
+      fullPage?: boolean;
+      returnBase64?: boolean;
+    }) => {
+      let targetPreviewId = options.previewId;
+      let targetUrl = options.url;
+      if (!targetPreviewId) {
+        for (const tab of tabsRef.current) {
+          for (const pane of tab.editorPanes) {
+            const match = pane.files.find(
+              (f) =>
+                f.appPreview &&
+                (!options.url || f.appPreview.url === options.url),
+            );
+            if (match?.appPreview) {
+              targetPreviewId = match.appPreview.id;
+              targetUrl = match.appPreview.url;
+              break;
+            }
+          }
+          if (targetPreviewId) break;
+        }
+      }
+      if (!targetPreviewId) {
+        const opened = await openAppPreview({
+          url: options.url,
+          reveal: true,
+        });
+        targetPreviewId = opened.previewId;
+        targetUrl = opened.url;
+        await new Promise((resolve) => setTimeout(resolve, 350));
+      }
+      const capture = await previewCapture(targetPreviewId, {
+        selector: options.selector,
+        saveToTemp: true,
+        returnBase64: !!options.returnBase64,
+      });
+      return {
+        previewId: targetPreviewId,
+        url: targetUrl ?? "",
+        ...capture,
+      };
+    },
+    [openAppPreview],
   );
 
   const onOpenPlan = useCallback(
@@ -8400,7 +8859,7 @@ function Workspace({
           if (operatorCommand.matched || handAgent) {
             const cli = `${shellPath(await invoke<string>("app_cli_path"))} app`;
             appContext.push(
-              `<monocode_app>\n${handAgent ? "App access is always enabled in this thread." : "The user's Operator command enables app access in this thread, including later turns without the command."} You can start sessions, list and create project worktrees, choose a new session's checkout, read, continue, stop, archive or delete other project sessions, save unsent drafts, organize session folders, and read or write saved notes through its local CLI. Run \`${cli} --help\` when you need the exact commands and JSON fields. When reading another session, start with its latest two or three user/assistant exchanges. Request older exchanges with nextBefore or a larger excerpt only if needed. The CLI uses a session credential already in your environment; never print it. New sessions inherit this session's permission mode unless runtimeMode is set explicitly. For a new session with a draft, call sessions.start with its prompt and draft:true; do not submit a seed prompt. Sessions you start appear in the user's sidebar under this session without opening; the user opens them when they want. Only set placement right or down, or reveal:true, when the user asks to see a session open or side by side. The returned ID can be used as besideSessionId to split its pane again or moved into a folder immediately. A normal sessions.start submits its prompt but returns after acceptance, so do not wait for that agent to finish before organizing it.\n</monocode_app>`,
+              `<monocode_app>\n${handAgent ? "App access is always enabled in this thread." : "The user's Operator command enables app access in this thread, including later turns without the command."} You can start sessions, spawn autonomous daemon Pulses (\`pulses.spawn\`), wait on DAG dependencies (\`pulses.gate\`), exchange peer messages (\`pulses.ask\`/\`pulses.reply\`/\`pulses.inbox\`), reserve collision-free worktree ports (\`worktrees.leasePort\`), open and screenshot embedded web app previews (\`preview.open\`/\`preview.snapshot\`), list and create project worktrees, choose a new session's checkout, read, continue, stop, archive or delete other project sessions, save unsent drafts, organize session folders, and read or write saved notes through its local CLI. Run \`${cli} --help\` when you need the exact commands and JSON fields. When reading another session, start with its latest two or three user/assistant exchanges. Request older exchanges with nextBefore or a larger excerpt only if needed. The CLI uses a session credential already in your environment; never print it. New sessions inherit this session's permission mode unless runtimeMode is set explicitly. For a new session with a draft, call sessions.start with its prompt and draft:true; do not submit a seed prompt. Sessions you start appear in the user's sidebar under this session without opening; the user opens them when they want. Only set placement right or down, or reveal:true, when the user asks to see a session open or side by side. The returned ID can be used as besideSessionId to split its pane again or moved into a folder immediately. A normal sessions.start submits its prompt but returns after acceptance, so do not wait for that agent to finish before organizing it.\n</monocode_app>`,
             );
           }
           // A Mono reads who it is ahead of the message, so it never takes it
@@ -9062,6 +9521,104 @@ function Workspace({
     sessions,
     defaultRuntimeMode: sessionDefaults?.runtimeMode,
     command: async (method, params, commandId) => {
+      if (method === "preview.snapshot") {
+        return snapshotAppPreview({
+          previewId:
+            typeof params.previewId === "string" ? params.previewId : undefined,
+          url: typeof params.url === "string" ? params.url : undefined,
+          selector:
+            typeof params.selector === "string" ? params.selector : undefined,
+          returnBase64: params.returnBase64 !== false,
+        });
+      }
+      if (method === "pulses.list") {
+        return daemonPulsesStore.snapshot();
+      }
+      if (method === "pulses.get") {
+        return daemonPulsesStore.get(String(params.pulseId ?? ""));
+      }
+      if (method === "pulses.respond") {
+        const rawDecision =
+          typeof params.decision === "string"
+            ? params.decision
+            : typeof params.response === "string"
+              ? params.response.trim().toLowerCase()
+              : "";
+        const decision =
+          rawDecision === "allow" || rawDecision === "yes" || rawDecision === "approve"
+            ? "allow"
+            : rawDecision === "session"
+              ? "session"
+              : "deny";
+        return daemonPulsesStore.respondApproval(
+          String(params.pulseId ?? ""),
+          typeof params.requestId === "string" ? params.requestId : undefined,
+          decision,
+        );
+      }
+      if (method === "pulses.answer") {
+        const rawAnswers = Array.isArray(params.answers)
+          ? (params.answers as string[][])
+          : [[String(params.text ?? params.response ?? "")]];
+        return daemonPulsesStore.answer(
+          String(params.pulseId ?? ""),
+          typeof params.requestId === "string" ? params.requestId : undefined,
+          rawAnswers,
+        );
+      }
+      if (method === "pulses.steer") {
+        return daemonPulsesStore.steer(
+          String(params.pulseId ?? ""),
+          String(params.text ?? params.message ?? ""),
+        );
+      }
+      if (method === "pulses.stop") {
+        return daemonPulsesStore.stop(String(params.pulseId ?? ""));
+      }
+      if (method === "mono.create") {
+        return handleMobileMonoCreate();
+      }
+      if (method === "mono.document") {
+        return handleMobileMonoDocument(params);
+      }
+      if (method === "mono.profile") {
+        return handleMobileMonoProfile(String(params.monoId ?? ""), sessionsRef.current);
+      }
+      if (method === "mono.update") {
+        return handleMobileMonoUpdate(params);
+      }
+      if (method === "mono.file") {
+        return handleMobileMonoFile(params);
+      }
+      if (method === "mono.saveFile") {
+        return handleMobileMonoSaveFile(params);
+      }
+      if (method === "mono.reset") {
+        const monoTarget = findMono(String(params.monoId ?? ""));
+        if (!monoTarget) throw new Error("Mono is no longer available");
+        if (monoTarget.sessionId) {
+          await onResetMono(monoTarget.sessionId);
+        }
+        return { monoId: monoTarget.id };
+      }
+      if (method === "mono.delete") {
+        const monoId = String(params.monoId ?? "");
+        const monoTarget = findMono(monoId);
+        if (!monoTarget) throw new Error("Mono is no longer available");
+        if (monoTarget.sessionId) {
+          if (monoViewIdRef.current === monoTarget.sessionId) closeMonoView();
+          const hasSaved =
+            sessionsRef.current.some((s) => s.id === monoTarget.sessionId) ||
+            history.some((e) => e.id === monoTarget.sessionId);
+          if (hasSaved) {
+            const removed = await onRemoveHistorySession(monoTarget.sessionId, "delete", true, "cli");
+            if (!removed) throw new Error("Mono could not be deleted right now");
+          }
+        }
+        removeMono(monoId);
+        if (lastMonoIdRef.current === monoId) lastMonoIdRef.current = undefined;
+        return { monoId };
+      }
       const text = typeof params.text === "string" ? params.text.trim() : "";
       if (
         (method === "session.start" || method === "conversation.send") &&
@@ -9170,6 +9727,21 @@ function Workspace({
         const reply = mobileQuestionReply(params.reply, question);
         if (!reply) throw new Error("Choose an answer or skip the question");
         onQuestionReply(live.id, question.requestId, reply);
+        return { sessionId: live.id };
+      }
+      if (method === "session.respondApproval") {
+        // As the desktop's approval card: only the request still waiting, and
+        // a remote session answers through its open tab as the question does.
+        const live = sessionsRef.current.find((current) => current.id === session.id);
+        if (!live || live.worktreeRemoved) throw new Error("Session is no longer available");
+        const pending = pendingApprovalForSession(live);
+        if (pending?.kind !== "approval" || pending.requestId !== Number(params.requestId))
+          throw new Error("This approval was already answered");
+        if (remoteProjectFor(live.cwd) && !remoteSessionActions(live.id))
+          throw new Error("Open this session on the desktop to answer it");
+        const decision = params.decision;
+        if (decision !== "allow" && decision !== "deny") throw new Error("Choose allow or deny");
+        onApproval(live.id, pending.requestId, decision);
         return { sessionId: live.id };
       }
       if (method !== "conversation.send") throw new Error("Unsupported mobile command");
@@ -9901,6 +10473,259 @@ function Workspace({
     },
     [onSubmit, openSessionBeside],
   );
+
+  const [raceGroups, setRaceGroups] = useState<RaceGroup[]>([]);
+
+  const raceGroupsWithStatus = useMemo(
+    () =>
+      raceGroups.map((group) => ({
+        ...group,
+        entries: group.entries.map((entry) => {
+          const session = sessions.find((s) => s.id === entry.sessionId);
+          return {
+            ...entry,
+            status: deriveRaceEntryStatus(session, entry.status),
+          };
+        }),
+      })),
+    [raceGroups, sessions],
+  );
+
+  useEffect(() => {
+    const activeEntries = raceGroupsWithStatus.flatMap((group) =>
+      group.winnerSessionId ? [] : group.entries,
+    );
+    if (activeEntries.length === 0) return;
+
+    let cancelled = false;
+    const refreshStats = async () => {
+      const updates = await Promise.all(
+        activeEntries.map(async (entry) => {
+          if (!entry.worktreeCwd) return null;
+          try {
+            const stats = await gitDiffStats(entry.worktreeCwd);
+            return { sessionId: entry.sessionId, stats };
+          } catch {
+            return null;
+          }
+        }),
+      );
+      if (cancelled) return;
+      setRaceGroups((prev) =>
+        prev.map((group) => ({
+          ...group,
+          entries: group.entries.map((entry) => {
+            const hit = updates.find((u) => u?.sessionId === entry.sessionId);
+            return hit ? { ...entry, diffStats: hit.stats } : entry;
+          }),
+        })),
+      );
+    };
+
+    void refreshStats();
+    const anyRunning = activeEntries.some((e) => e.status === "running");
+    if (!anyRunning) return;
+    const timer = window.setInterval(() => void refreshStats(), 3000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [raceGroupsWithStatus]);
+
+  const onStartRace = useCallback(
+    async (
+      sourceId: string,
+      prompt: string,
+      targets: RaceCandidateTarget[],
+      attachments: Attachment[] = [],
+    ) => {
+      const source = sessionsRef.current.find((s) => s.id === sourceId);
+      if (!source || targets.length < 2) return;
+      const raceId = crypto.randomUUID();
+      const baseCwd = source.cwd;
+
+      const prepared = await Promise.all(
+        targets.map(async (target, index) => {
+          const branch = raceBranchName(raceId, target.harness, index);
+          let worktreeCwd = baseCwd;
+          let actualBranch = branch;
+          let errorMessage: string | undefined;
+          try {
+            const tree = await createWorktree(baseCwd, branch, "HEAD", false);
+            worktreeCwd = tree.path;
+            actualBranch = tree.branch ?? branch;
+          } catch (error) {
+            errorMessage =
+              error instanceof Error ? error.message : String(error);
+          }
+          const session = {
+            ...newSession(
+              target.harness,
+              baseCwd,
+              target.model,
+              source.runtimeMode,
+            ),
+            worktreeCwd: worktreeCwd !== baseCwd ? worktreeCwd : undefined,
+            branch: worktreeCwd !== baseCwd ? actualBranch : source.branch,
+            modelSettings: mergeModelSettings(
+              resolveModel(target.harness, target.model),
+              target.modelSettings ?? {},
+            ),
+            title: formatSessionTitle(
+              target.harness,
+              `Race · ${(prompt || attachments[0]?.name || "Attachment").slice(0, 32)}`,
+            ),
+          };
+          const entry: RaceEntry = {
+            sessionId: session.id,
+            harness: target.harness,
+            model: target.model,
+            worktreeCwd,
+            branch: actualBranch,
+            status: errorMessage && worktreeCwd === baseCwd ? "error" : "running",
+            errorMessage,
+          };
+          return { session, entry };
+        }),
+      );
+
+      const newSessions = prepared.map((p) => p.session);
+      const nextSessions = [...sessionsRef.current, ...newSessions];
+      sessionsRef.current = nextSessions;
+      setSessions(nextSessions);
+
+      const tab = tabsRef.current.find((t) =>
+        leafIds(t.layout).includes(sourceId),
+      );
+      const targetTabId = tab?.id ?? activeTabIdRef.current;
+
+      if (tab) {
+        let nextLayout = tab.layout;
+        let anchorId = sourceId;
+        for (const s of newSessions) {
+          nextLayout = splitPane(nextLayout, anchorId, "right", s.id);
+          anchorId = s.id;
+        }
+        const nextTabs = tabsRef.current.map((entry) =>
+          entry.id === tab.id
+            ? {
+                ...entry,
+                layout: nextLayout,
+                focusedId: newSessions[0]?.id ?? sourceId,
+                diffFocused: false,
+              }
+            : entry,
+        );
+        tabsRef.current = nextTabs;
+        setTabs(nextTabs);
+      }
+
+      if (targetTabId) {
+        setRaceGroups((prev) => [
+          ...prev,
+          {
+            raceId,
+            tabId: targetTabId,
+            baseCwd,
+            prompt,
+            createdAt: Date.now(),
+            entries: prepared.map((p) => p.entry),
+          },
+        ]);
+      }
+
+      for (const { session, entry } of prepared) {
+        if (entry.status !== "error") {
+          const accepted = harnessSupportsAttachments(session.harness)
+            ? attachments
+            : [];
+          if (prompt.trim() || accepted.length > 0) {
+            onSubmit(session.id, prompt, accepted);
+          }
+        }
+      }
+    },
+    [onSubmit],
+  );
+
+  const onFocusRaceSession = useCallback((sessionId: string) => {
+    setTabs((prev) =>
+      prev.map((t) =>
+        leafIds(t.layout).includes(sessionId)
+          ? { ...t, focusedId: sessionId, diffFocused: false }
+          : t,
+      ),
+    );
+  }, []);
+
+  const onPickRaceWinner = useCallback(
+    async (
+      raceId: string,
+      winnerSessionId: string,
+      options: { forceDirty: boolean },
+    ) => {
+      const group = raceGroupsWithStatus.find((g) => g.raceId === raceId);
+      if (!group) return;
+      const plan = planWinnerSelection(group, winnerSessionId);
+      if (!plan) return;
+
+      const dirtyByWorktree: Record<string, boolean> = {};
+      if (!options.forceDirty) {
+        await Promise.all(
+          plan.losers.map(async (loser) => {
+            if (!loser.worktreeCwd || loser.worktreeCwd === group.baseCwd) {
+              return;
+            }
+            try {
+              const stats = await gitDiffStats(loser.worktreeCwd);
+              if (stats.files > 0) dirtyByWorktree[loser.worktreeCwd] = true;
+            } catch {
+              // Ignore stat error; removeWorktree will still validate cleanly.
+            }
+          }),
+        );
+      }
+
+      const outcomes = await pruneRaceLosers({
+        baseCwd: group.baseCwd,
+        winnerSessionId,
+        entries: group.entries,
+        dirtyByWorktree,
+        forceDirty: options.forceDirty,
+        removeWorktreeFn: removeWorktree,
+      });
+
+      const removedLoserIds = new Set(
+        outcomes
+          .filter((o) => o.outcome === "removed")
+          .map((o) => o.sessionId),
+      );
+      setTabs((prev) =>
+        prev.map((t) => {
+          if (t.id !== group.tabId) return t;
+          let updated: typeof t | null = t;
+          for (const loserId of removedLoserIds) {
+            if (!updated) break;
+            updated = closeLeaf(updated, loserId) ?? updated;
+          }
+          return updated
+            ? { ...updated, focusedId: winnerSessionId, diffFocused: false }
+            : t;
+        }),
+      );
+
+      setRaceGroups((prev) =>
+        prev.map((g) =>
+          g.raceId === raceId ? { ...g, winnerSessionId } : g,
+        ),
+      );
+    },
+    [raceGroupsWithStatus],
+  );
+
+  const onDismissRace = useCallback((raceId: string) => {
+    setRaceGroups((prev) => prev.filter((g) => g.raceId !== raceId));
+  }, []);
   const updateBtwThread = useCallback(
     (
       sessionId: string,
@@ -11229,6 +12054,13 @@ function Workspace({
   removeSessionRef.current = onRemoveHistorySession;
 
   useEffect(() => {
+    void daemonPulsesStore.attachFromRuntime();
+    return () => {
+      daemonPulsesStore.detach();
+    };
+  }, []);
+
+  useEffect(() => {
     const listening = listen<{
       id: string;
       namespace: string;
@@ -11618,7 +12450,9 @@ function Workspace({
             },
             worktrees: (cwd) => listWorktrees(cwd),
             createWorktree: (cwd, branch, base, existing) =>
-              createWorktree(cwd, branch, base, existing),
+              createWorktreeNonInteractive(cwd, branch, base, existing),
+            openPreview: (options) => openAppPreview(options),
+            snapshotPreview: (options) => snapshotAppPreview(options),
             notes: () => invoke("notes_list"),
             note: (id) => invoke("notes_get", { id }),
             saveNote: async (note) => {
@@ -11920,9 +12754,10 @@ function Workspace({
 
   const orderedTitleTabs: TitleTab[] = orderByIds(
     [
-      ...deckProjectTabs.map((tab) =>
-        toTitleTab(tab, sessions, dirtyFiles, unseenFinishedIds),
-      ),
+      ...deckProjectTabs.map((tab) => ({
+        ...toTitleTab(tab, sessions, dirtyFiles, unseenFinishedIds),
+        attention: attentionTabs.get(tab.id),
+      })),
       ...(insetLayout
         ? openAppViews
             .filter((view) => view !== "notes" || notesEnabled)
@@ -12076,6 +12911,22 @@ function Workspace({
     () => ciRepairSessions(history, sessions),
     [history, sessions],
   );
+  const boardLiveSessions = useMemo<BoardLiveSessionInfo[]>(
+    () =>
+      sessions
+        .filter((session) => !session.inboxAsk && !session.ephemeral)
+        .map((session) => ({
+          id: session.id,
+          title: session.title,
+          cwd: session.cwd,
+          worktreeCwd: session.worktreeCwd,
+          branch: session.branch,
+          turnStatus: session.busy ? "running" : "idle",
+          pendingPermissionsCount: hasPendingApproval(session.blocks) ? 1 : 0,
+          pendingQuestionsCount: session.pendingQuestion != null ? 1 : 0,
+        })),
+    [sessions],
+  );
   const openProjectSessionRows = useMemo(
     () =>
       sessions
@@ -12213,6 +13064,28 @@ function Workspace({
       setInboxViewOpen(true);
     });
   }, []);
+
+  const onToggleAttentionQueue = useCallback(() => {
+    setAttentionQueueOpen((open) => !open);
+  }, []);
+
+  const onSelectAttentionTarget = useCallback(
+    (target: AttentionTarget) => {
+      setAttentionQueueOpen(false);
+      setFilePickerOpen(false);
+      setSettingsOpen(false);
+      if (target.kind === "ci_pr") {
+        onOpenInbox();
+        return;
+      }
+      setSearchViewOpen(false);
+      setInboxViewOpen(false);
+      setNotesViewOpen(false);
+      setAutomationsViewOpen(false);
+      onOpenApprovalSession(target.sessionId);
+    },
+    [onOpenApprovalSession, onOpenInbox],
+  );
 
   const onOpenLinkedWorkItem = useCallback(
     (item: LinkedWorkItem, sessionId: string) => {
@@ -12888,6 +13761,7 @@ function Workspace({
     onReload,
     onFindInProject,
     onOpenSearch,
+    onToggleAttentionQueue,
     onOpenInbox,
     onOpenNotes,
     pickProject,
@@ -12920,6 +13794,7 @@ function Workspace({
     onReload,
     onFindInProject,
     onOpenSearch,
+    onToggleAttentionQueue,
     onOpenInbox,
     onOpenNotes,
     pickProject,
@@ -13024,7 +13899,8 @@ function Workspace({
             automationsViewOpenRef.current ||
             settingsOpenRef.current ||
             filePickerOpenRef.current ||
-            Boolean(whatsNewVersionRef.current);
+            Boolean(whatsNewRef.current) ||
+            updateDialogOpenRef.current;
           if (
             !shouldHandleListNavigation({
               blockedTarget,
@@ -13149,6 +14025,8 @@ function Workspace({
           run("open_command_palette", a.onOpenCommandPalette);
         else if (shortcut === "View: Reload") run("reload", a.onReload);
         else if (shortcut === "App: Search") run("open_search", a.onOpenSearch);
+        else if (shortcut === "App: Attention Queue")
+          run("attention_queue", a.onToggleAttentionQueue);
         else if (shortcut === "App: Settings")
           run("open_settings", () => a.openSettings());
         else if (shortcut === "App: Find in Files")
@@ -13159,6 +14037,22 @@ function Workspace({
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   }, [run]);
+
+  useEffect(() => {
+    const unregisterHooks = registerBeforeUpdateInstall({
+      prepare: prepareWorkspaceForUpdateInstall,
+      onInstallError: abortQuit,
+    });
+    const unsubscribeDialog = subscribeUpdateDialogOpen(() => {
+      setUpdateDialogOpen(true);
+    });
+    const stopMonitor = startUpdaterMonitor();
+    return () => {
+      stopMonitor();
+      unsubscribeDialog();
+      unregisterHooks();
+    };
+  }, []);
 
   useEffect(() => {
     const unlisten: Array<Promise<() => void>> = [
@@ -13524,6 +14418,7 @@ function Workspace({
     onOpenPlan,
     onBuildPlan,
     onSecondOpinion,
+    onStartRace,
     onHandoff,
     onBtwSubmit,
     onBtwRetry,
@@ -13730,7 +14625,9 @@ function Workspace({
         onBackFromDocument={() => setMonoOverviewDocument(null)}
         onOpenFile={onOpenFile}
         onClose={() => setMonoOverviewOpen(false)}
-        windowControls={monoCovers && !IS_MAC ? <WindowControls /> : undefined}
+        windowControls={
+          monoCovers && !IS_MAC && !insetLayout ? <WindowControls /> : undefined
+        }
       />
     ) : null;
   const monoSettingsDialog =
@@ -13953,7 +14850,9 @@ function Workspace({
       onOpenMonoSettings={
         monoCovers && !insetLayout ? onOpenMonoViewSettings : undefined
       }
-      hideWindowControls={monoCovers && monoOverviewOpen && !!monoOverviewPanel}
+      hideWindowControls={
+        monoCovers && monoOverviewOpen && !!monoOverviewPanel && !insetLayout
+      }
       activeId={
         monoViewSession
           ? insetLayout
@@ -13982,6 +14881,9 @@ function Workspace({
       onToggleSessionSidebar={onToggleSessionSidebar}
       onSelect={onSelectTitleTab}
       onNewTerminal={onNewTerminal}
+      onOpenPreview={
+        looksLikeProject(sidebarCwd) ? () => void openAppPreview() : undefined
+      }
       onNewSession={
         insetLayout && !settingsOpen && looksLikeProject(sidebarCwd)
           ? onNewFromTitleBar
@@ -14000,6 +14902,43 @@ function Workspace({
       onPinFile={onPinFile}
       recents={recents}
       onSelectProject={onSelectProject}
+      attentionCount={attentionQueue.length}
+      attentionHasUrgent={attentionHasUrgent}
+      onOpenAttentionQueue={onToggleAttentionQueue}
+    />
+  );
+
+  const windowsMenuBar = IS_MAC ? null : (
+    <MenuBar
+      onNew={onNew}
+      onNewTerminal={onNewTerminal}
+      onToggleTerminal={onToggleProjectTerminal}
+      onGoToFile={onGoToFile}
+      onToggleSidebar={onToggleSidebar}
+      onToggleSessionSidebar={onToggleSessionSidebarShortcut}
+      onShowSourceControl={onToggleChanges}
+      onCloseCurrentTab={activeTabId ? () => onCloseTab(activeTabId) : undefined}
+      onCloseOtherTabs={onCloseOtherTabs}
+      onCloseAllTabs={onCloseAllTabs}
+      onPickProject={pickProject}
+      onFindInProject={onFindInProject}
+      onSearch={onOpenSearch}
+      onOpenInbox={onOpenInbox}
+      onOpenNotes={notesEnabled ? onOpenNotes : undefined}
+      onOpenSettings={() => openSettings()}
+      onOpenWhatsNew={onOpenWhatsNewFromMenu}
+      onZoomIn={() => {
+        const next = saveUiScale(zoomInUiScale(loadUiScale()));
+        void applyUiScale(next);
+      }}
+      onZoomOut={() => {
+        const next = saveUiScale(zoomOutUiScale(loadUiScale()));
+        void applyUiScale(next);
+      }}
+      onZoomReset={() => {
+        saveUiScale(UI_SCALE_DEFAULT);
+        void applyUiScale(UI_SCALE_DEFAULT);
+      }}
     />
   );
 
@@ -14173,6 +15112,7 @@ function Workspace({
                 : "bg-background-base"
           }`}
         >
+          {insetLayout ? windowsMenuBar : null}
           {titleBarSpansWindow ? workspaceTitleBar : null}
           <div className="flex min-h-0 min-w-0 flex-1">
             {insetLayout ? (
@@ -14206,6 +15146,7 @@ function Workspace({
                     insetLayout ? "" : " body-glass"
                   }`}
                 >
+                  {insetLayout ? null : windowsMenuBar}
                   <div
                     className={
                       searchViewOpen ||
@@ -14232,47 +15173,6 @@ function Workspace({
                       undefined
                     }
                   >
-                    {!IS_MAC ? (
-                      <MenuBar
-                        onNew={onNew}
-                        onNewTerminal={onNewTerminal}
-                        onToggleTerminal={onToggleProjectTerminal}
-                        onGoToFile={onGoToFile}
-                        onToggleSidebar={onToggleSidebar}
-                        onToggleSessionSidebar={
-                          onToggleSessionSidebarShortcut
-                        }
-                        onShowSourceControl={onToggleChanges}
-                        onCloseCurrentTab={
-                          activeTabId
-                            ? () => onCloseTab(activeTabId)
-                            : undefined
-                        }
-                        onCloseOtherTabs={onCloseOtherTabs}
-                        onCloseAllTabs={onCloseAllTabs}
-                        onPickProject={pickProject}
-                        onFindInProject={onFindInProject}
-                        onSearch={onOpenSearch}
-                        onOpenInbox={onOpenInbox}
-                        onOpenNotes={notesEnabled ? onOpenNotes : undefined}
-                        onZoomIn={() => {
-                          const next = saveUiScale(
-                            zoomInUiScale(loadUiScale()),
-                          );
-                          void applyUiScale(next);
-                        }}
-                        onZoomOut={() => {
-                          const next = saveUiScale(
-                            zoomOutUiScale(loadUiScale()),
-                          );
-                          void applyUiScale(next);
-                        }}
-                        onZoomReset={() => {
-                          saveUiScale(UI_SCALE_DEFAULT);
-                          void applyUiScale(UI_SCALE_DEFAULT);
-                        }}
-                      />
-                    ) : null}
                     <div className="flex min-h-0 min-w-0 flex-1">
                       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
                         {titleBarInBody ? workspaceTitleBar : null}
@@ -14342,6 +15242,20 @@ function Workspace({
                                     }
                                   >
                                     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
+                                      {(() => {
+                                        const tabRace = raceGroupsWithStatus.find(
+                                          (g) => g.tabId === tab.id,
+                                        );
+                                        return tabRace ? (
+                                          <RaceCompareBar
+                                            group={tabRace}
+                                            focusedSessionId={tab.focusedId}
+                                            onFocusSession={onFocusRaceSession}
+                                            onPickWinner={onPickRaceWinner}
+                                            onDismiss={onDismissRace}
+                                          />
+                                        ) : null;
+                                      })()}
                                       <PaneTree
                                         {...sessionPaneProps}
                                         visible={
@@ -14396,6 +15310,9 @@ function Workspace({
                                         onDetachPane={onDetachPane}
                                         onTerminalMetaChange={
                                           onTerminalMetaChange
+                                        }
+                                        onUpdateAppPreviewUrl={
+                                          onUpdateAppPreviewUrl
                                         }
                                       />
                                     </div>
@@ -14586,6 +15503,9 @@ function Workspace({
                         onAskRestart={onRestartInboxAsk}
                         onAskMount={setInboxAskPortal}
                         sessions={inboxRelatedSessions}
+                        liveSessions={boardLiveSessions}
+                        onStartBoardAgent={onStartBoardAgent}
+                        onOpenNote={onOpenBoardNote}
                         repairSessions={repairSessions}
                         onRepairChecks={onRepairChecks}
                         onOpenSession={onOpenInboxSession}
@@ -14721,6 +15641,7 @@ function Workspace({
               onOpenFile={onOpenFile}
               onRunAction={(id) => {
                 if (id === "reload") actions.current.onReload();
+                else if (id === "open-preview") void openAppPreview();
               }}
               onClose={() => setFilePickerOpen(false)}
             />
@@ -14738,13 +15659,14 @@ function Workspace({
           )}
           <HarnessUpdateNotice
             topOffset={
-              12 + (reminderNoticesHeight ? reminderNoticesHeight + 8 : 0)
+              TOAST_BASE_TOP +
+              (reminderNoticesHeight ? reminderNoticesHeight + 8 : 0)
             }
             onHeightChange={setHarnessUpdateHeight}
           />
           <NewLayoutNotice
             topOffset={
-              12 +
+              TOAST_BASE_TOP +
               (reminderNoticesHeight ? reminderNoticesHeight + 8 : 0) +
               (harnessUpdateHeight ? harnessUpdateHeight + 8 : 0)
             }
@@ -14761,13 +15683,14 @@ function Workspace({
           <ApprovalToasts
             notices={hiddenApprovalToasts}
             topOffset={
-              12 +
+              TOAST_BASE_TOP +
               (reminderNoticesHeight ? reminderNoticesHeight + 8 : 0) +
               (harnessUpdateHeight ? harnessUpdateHeight + 8 : 0) +
               (newLayoutNoticeHeight ? newLayoutNoticeHeight + 8 : 0)
             }
             onFocusSession={onOpenApprovalSession}
             onApproval={onApproval}
+            onHeightChange={setApprovalToastsHeight}
           />
           <ReminderNotices
             reminders={sessionReminders.due}
@@ -14778,13 +15701,36 @@ function Workspace({
             onRetry={sessionReminders.refresh}
             onOpenSettings={() => openSettings("general", "notifications")}
             onHeightChange={setReminderNoticesHeight}
+            topOffset={TOAST_BASE_TOP}
           />
-          {whatsNewVersion ? (
+          <WorktreeHookStatusBanner
+            topOffset={
+              TOAST_BASE_TOP +
+              (reminderNoticesHeight ? reminderNoticesHeight + 8 : 0) +
+              (harnessUpdateHeight ? harnessUpdateHeight + 8 : 0) +
+              (newLayoutNoticeHeight ? newLayoutNoticeHeight + 8 : 0) +
+              (approvalToastsHeight ? approvalToastsHeight + 8 : 0)
+            }
+          />
+          {whatsNew ? (
             <WhatsNewDialog
-              version={whatsNewVersion}
-              onClose={() => setWhatsNewVersion(null)}
+              version={whatsNew.version}
+              previousVersion={whatsNew.previousVersion}
+              notes={whatsNew.notes}
+              onClose={() => setWhatsNew(null)}
             />
           ) : null}
+          {updateDialogOpen ? (
+            <UpdateDialog onClose={() => setUpdateDialogOpen(false)} />
+          ) : null}
+          {attentionQueueOpen ? (
+            <AttentionQueueModal
+              items={attentionQueue}
+              onSelectTarget={onSelectAttentionTarget}
+              onClose={() => setAttentionQueueOpen(false)}
+            />
+          ) : null}
+          <WorktreeHookTrustDialog />
           {remoteProjectDialogOpen ? (
             <AddRemoteProjectDialog
               onCancel={() => setRemoteProjectDialogOpen(false)}

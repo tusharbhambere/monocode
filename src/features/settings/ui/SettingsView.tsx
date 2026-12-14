@@ -223,6 +223,14 @@ import {
   type RecentProject,
 } from "../../projects/model/recents";
 import {
+  useCustomClis,
+  addCustomCli,
+  removeCustomCli,
+  updateCustomCli,
+  testCustomCliBinary,
+  type CustomCliProtocol,
+} from "../../providers/model/customClis";
+import {
   HARNESSES,
   HARNESS_TITLE,
   sessionDisplayTitle,
@@ -384,6 +392,20 @@ import {
   subscribeKeybindings,
   type KeybindingOverride,
   saveTabAnimationsEnabled,
+  loadVoiceDictation,
+  loadVoiceEngine,
+  loadVoiceLanguage,
+  loadVoiceWhisperApiKey,
+  loadVoiceWhisperEndpoint,
+  loadVoiceWhisperModel,
+  saveVoiceDictation,
+  saveVoiceEngine,
+  saveVoiceLanguage,
+  saveVoiceWhisperApiKey,
+  saveVoiceWhisperEndpoint,
+  saveVoiceWhisperModel,
+  subscribeVoiceDictation,
+  type VoiceEngine,
   searchSettings,
   CLASSIC_LAYOUT_HIDDEN_SETTINGS,
   INSET_LAYOUT_HIDDEN_SETTINGS,
@@ -417,12 +439,15 @@ import {
   type NotificationPermission,
 } from "../../notifications/model/notifications";
 import {
-  installPendingUpdate,
+  loadAutoDownloadUpdates,
   packageManagedInstall,
   packageManagerHint,
   readAppVersion,
+  requestOpenUpdateDialog,
   runUpdateFlow,
-  type UpdaterSnapshot,
+  saveAutoDownloadUpdates,
+  stagePendingUpdate,
+  useUpdaterSnapshot,
 } from "../../../app/model/updater";
 
 import { SkillsPage } from "../../skills/ui/SkillsPage";
@@ -1044,6 +1069,7 @@ function GeneralPage({
 
       <Group title="About">
         <UpdateRow onOpenWhatsNew={onOpenWhatsNew} />
+        <AutoDownloadUpdatesRow />
       </Group>
     </>
   );
@@ -1062,6 +1088,21 @@ function ChatPage() {
   const [diffViewer, setDiffViewer] = useState<DiffViewer>(loadDiffViewer);
   const [formatOnSave, setFormatOnSave] = useState(loadFormatOnSave);
   const [composerRunner, setComposerRunner] = useState(loadComposerRunner);
+  const voiceDictation = useSyncExternalStore(
+    subscribeVoiceDictation,
+    loadVoiceDictation,
+  );
+  const [voiceEngine, setVoiceEngine] = useState<VoiceEngine>(loadVoiceEngine);
+  const [voiceLanguage, setVoiceLanguage] = useState(loadVoiceLanguage);
+  const [voiceWhisperEndpoint, setVoiceWhisperEndpoint] = useState(
+    loadVoiceWhisperEndpoint,
+  );
+  const [voiceWhisperModel, setVoiceWhisperModel] = useState(
+    loadVoiceWhisperModel,
+  );
+  const [voiceWhisperApiKey, setVoiceWhisperApiKey] = useState(
+    loadVoiceWhisperApiKey,
+  );
   const composerAutocorrect = useComposerAutocorrect();
   const [gridArcadeEnabled, setGridArcadeEnabled] = useState(
     loadGridArcadeEnabled,
@@ -1207,6 +1248,114 @@ function ChatPage() {
             onChange={saveComposerAutocorrect}
           />
         </Row>
+        <Row
+          id="composer-voice-dictation"
+          label="Voice dictation"
+          description="Show the microphone button in the composer to dictate prompts with your voice. Turn this off to hide it."
+        >
+          <Toggle
+            label="Voice dictation"
+            on={voiceDictation}
+            onChange={saveVoiceDictation}
+          />
+        </Row>
+        {voiceDictation ? (
+          <>
+            <Row
+              id="composer-voice-engine"
+              label="Voice engine"
+              description="Auto streams live text using Windows or browser speech recognition (and falls back to Whisper if configured). Whisper records your clip and transcribes via Groq, OpenAI, or local whisper.cpp."
+            >
+              <Segmented
+                label="Voice engine"
+                value={voiceEngine}
+                options={[
+                  { value: "auto", label: "Auto" },
+                  { value: "whisper", label: "Whisper" },
+                ]}
+                onChange={(next) => {
+                  setVoiceEngine(next);
+                  saveVoiceEngine(next);
+                }}
+              />
+            </Row>
+            <Row
+              id="composer-voice-language"
+              label="Speech language"
+              description="Preferred language for live speech recognition and Whisper transcription."
+            >
+              <Select
+                label="Speech language"
+                value={voiceLanguage}
+                options={[
+                  { value: "en-US", label: "English (US)" },
+                  { value: "en-IN", label: "English (India)" },
+                  { value: "hi-IN", label: "Hindi / Hinglish (hi-IN)" },
+                  { value: "auto", label: "System default" },
+                ]}
+                onChange={(next) => {
+                  setVoiceLanguage(next);
+                  saveVoiceLanguage(next);
+                }}
+              />
+            </Row>
+            {voiceEngine === "whisper" ? (
+              <>
+                <Row
+                  label="Whisper endpoint"
+                  description="OpenAI-compatible transcription URL (Groq, OpenAI, or local whisper.cpp server)."
+                >
+                  <input
+                    type="url"
+                    aria-label="Whisper endpoint"
+                    value={voiceWhisperEndpoint}
+                    onChange={(event) => {
+                      setVoiceWhisperEndpoint(event.target.value);
+                      saveVoiceWhisperEndpoint(event.target.value);
+                    }}
+                    placeholder="https://api.groq.com/openai/v1/audio/transcriptions"
+                    spellCheck={false}
+                    className="w-72 max-w-full rounded-md border border-content/12 bg-background-base/70 px-2.5 py-1.5 text-[12px] text-content outline-none focus:border-accent"
+                  />
+                </Row>
+                <Row
+                  label="Whisper model"
+                  description="Model identifier sent with transcription requests (for example whisper-large-v3-turbo or whisper-1)."
+                >
+                  <input
+                    type="text"
+                    aria-label="Whisper model"
+                    value={voiceWhisperModel}
+                    onChange={(event) => {
+                      setVoiceWhisperModel(event.target.value);
+                      saveVoiceWhisperModel(event.target.value);
+                    }}
+                    placeholder="whisper-large-v3-turbo"
+                    spellCheck={false}
+                    className="w-56 max-w-full rounded-md border border-content/12 bg-background-base/70 px-2.5 py-1.5 text-[12px] text-content outline-none focus:border-accent"
+                  />
+                </Row>
+                <Row
+                  label="Whisper API key"
+                  description="Bearer token for Groq or OpenAI Whisper. Leave blank for local loopback servers."
+                >
+                  <input
+                    type="password"
+                    aria-label="Whisper API key"
+                    value={voiceWhisperApiKey}
+                    onChange={(event) => {
+                      setVoiceWhisperApiKey(event.target.value);
+                      saveVoiceWhisperApiKey(event.target.value);
+                    }}
+                    placeholder="gsk_... or sk-..."
+                    autoComplete="off"
+                    className="w-56 max-w-full rounded-md border border-content/12 bg-background-base/70 px-2.5 py-1.5 text-[12px] text-content outline-none focus:border-accent"
+                  />
+                </Row>
+              </>
+            ) : null}
+          </>
+        ) : null}
       </Group>
 
       <Group
@@ -1851,26 +2000,51 @@ function LinearSettings() {
   );
 }
 
+function AutoDownloadUpdatesRow() {
+  const snapshot = useUpdaterSnapshot();
+  const [autoDownload, setAutoDownload] = useState(loadAutoDownloadUpdates);
+
+  const onToggle = (next: boolean) => {
+    setAutoDownload(next);
+    saveAutoDownloadUpdates(next);
+    if (next && snapshot.phase === "available") {
+      void stagePendingUpdate({ silentErrors: true });
+    }
+  };
+
+  return (
+    <Row
+      id="auto-download-updates"
+      label="Auto-download updates"
+      description="Download and verify new MonoCode updates quietly in the background without interrupting active sessions."
+    >
+      <Toggle
+        label="Auto-download updates"
+        on={autoDownload}
+        onChange={onToggle}
+      />
+    </Row>
+  );
+}
+
 function UpdateRow({
   onOpenWhatsNew,
 }: {
   onOpenWhatsNew: (version: string) => void;
 }) {
-  const [snapshot, setSnapshot] = useState<UpdaterSnapshot>({
-    phase: "idle",
-    currentVersion: "…",
-  });
+  const snapshot = useUpdaterSnapshot();
+  const [fallbackVersion, setFallbackVersion] = useState("…");
+  const [packageManaged, setPackageManaged] = useState<
+    ReturnType<typeof packageManagedInstall> extends Promise<infer T> ? T : never
+  >(null);
 
   useEffect(() => {
     let cancelled = false;
     void Promise.all([readAppVersion(), packageManagedInstall()]).then(
-      ([currentVersion, packageManaged]) => {
+      ([version, managed]) => {
         if (cancelled) return;
-        setSnapshot((current) => ({
-          ...current,
-          currentVersion,
-          packageManaged: packageManaged ?? undefined,
-        }));
+        setFallbackVersion(version);
+        setPackageManaged(managed);
       },
     );
     return () => {
@@ -1878,21 +2052,34 @@ function UpdateRow({
     };
   }, []);
 
+  const currentVersion =
+    snapshot.currentVersion !== "…" ? snapshot.currentVersion : fallbackVersion;
+  const managed = snapshot.packageManaged ?? packageManaged;
   const busy =
     snapshot.phase === "checking" || snapshot.phase === "downloading";
   const hasUpdate = snapshot.phase === "available";
+  const isReady = snapshot.phase === "ready";
 
   const onClick = async () => {
-    if (busy) return;
-    if (hasUpdate) {
-      await installPendingUpdate(setSnapshot);
+    if (busy) {
+      if (snapshot.phase === "downloading") requestOpenUpdateDialog();
       return;
     }
-    await runUpdateFlow(true, setSnapshot);
+    if (isReady) {
+      requestOpenUpdateDialog();
+      return;
+    }
+    if (hasUpdate) {
+      requestOpenUpdateDialog();
+      void stagePendingUpdate({ silentErrors: false });
+      return;
+    }
+    await runUpdateFlow(true);
   };
 
-  const status =
-    snapshot.phase === "available"
+  const status = isReady
+    ? `Version ${snapshot.availableVersion} is downloaded and ready to install.`
+    : snapshot.phase === "available"
       ? `Version ${snapshot.availableVersion} is available.`
       : snapshot.phase === "downloading"
         ? `Downloading${snapshot.progress != null ? ` ${snapshot.progress}%` : "…"}`
@@ -1902,9 +2089,11 @@ function UpdateRow({
             ? "You're on the latest version."
             : snapshot.phase === "error"
               ? (snapshot.error ?? "Update check failed.")
-              : snapshot.packageManaged
-                ? packageManagerHint(snapshot.packageManaged)
-                : "MonoCode updates itself from the release feed.";
+              : managed
+                ? packageManagerHint(managed)
+                : loadAutoDownloadUpdates()
+                  ? "MonoCode checks for and downloads updates automatically."
+                  : "MonoCode checks for updates; download them when you're ready.";
 
   return (
     <Row
@@ -1913,7 +2102,7 @@ function UpdateRow({
         <span className="flex items-baseline gap-2">
           Version
           <span className="font-mono text-[12px] text-content/45">
-            {snapshot.currentVersion}
+            {currentVersion}
           </span>
         </span>
       }
@@ -1921,20 +2110,29 @@ function UpdateRow({
     >
       <div className="flex items-center gap-2">
         <SecondaryButton
-          onClick={() => onOpenWhatsNew(snapshot.currentVersion)}
-          disabled={snapshot.currentVersion === "…"}
+          onClick={() => onOpenWhatsNew(currentVersion)}
+          disabled={currentVersion === "…"}
         >
           What's new
         </SecondaryButton>
-        <SecondaryButton onClick={() => void onClick()} disabled={busy}>
+        <SecondaryButton
+          onClick={() => void onClick()}
+          disabled={snapshot.phase === "checking"}
+        >
           {busy ? (
             <Loader className="size-3.5 animate-spin" aria-hidden />
-          ) : hasUpdate ? (
+          ) : isReady || hasUpdate ? (
             <ArrowDownCircle className="size-3.5 text-accent" aria-hidden />
           ) : (
             <RefreshCw className="size-3.5" strokeWidth={1.75} aria-hidden />
           )}
-          {hasUpdate ? "Download" : "Check for updates"}
+          {isReady
+            ? "Restart & update"
+            : snapshot.phase === "downloading"
+              ? "View progress"
+              : hasUpdate
+                ? "Download"
+                : "Check for updates"}
         </SecondaryButton>
       </div>
     </Row>
@@ -2044,7 +2242,9 @@ function useAppearanceSettings(
     applyBodyGlass(next);
     saveBodyGlass(next);
     setBodyGlass(next);
-    if (IS_LINUX) syncNativeGlass(isLightScheme() ? "light" : "dark");
+    if (IS_LINUX || IS_WIN) {
+      syncNativeGlass(isLightScheme() ? "light" : "dark");
+    }
   }, []);
 
   const onInsetLayout = useCallback((next: boolean) => {
@@ -2448,7 +2648,11 @@ function AppearancePage({ appearance }: { appearance: AppearanceSettings }) {
             <Row
               id="main-pane-glass"
               label="Main pane glass"
-              description="Extend the translucent treatment to the main pane behind sessions and editors."
+              description={
+                IS_WIN || IS_LINUX
+                  ? "Extend the translucent treatment to the main pane. Turn off to reduce window blur and GPU compositor memory."
+                  : "Extend the translucent treatment to the main pane behind sessions and editors."
+              }
             >
               <Toggle
                 label="Main pane glass"
@@ -3391,6 +3595,32 @@ function ProvidersPage({
     loadHiddenPickerProviders,
   );
 
+  const customClis = useCustomClis();
+  const [addingCustomCli, setAddingCustomCli] = useState(false);
+  const [editingCustomCliId, setEditingCustomCliId] = useState<string | null>(
+    null,
+  );
+  const [customRowTestById, setCustomRowTestById] = useState<
+    Record<string, string>
+  >({});
+  const [customName, setCustomName] = useState("");
+  const [customCommand, setCustomCommand] = useState("");
+  const [customArgs, setCustomArgs] = useState("--acp");
+  const [customProtocol, setCustomProtocol] = useState<CustomCliProtocol>("acp");
+  const [customModels, setCustomModels] = useState("");
+  const [customTestStatus, setCustomTestStatus] = useState<string | null>(null);
+
+  const resetCustomForm = useCallback(() => {
+    setAddingCustomCli(false);
+    setEditingCustomCliId(null);
+    setCustomName("");
+    setCustomCommand("");
+    setCustomArgs("--acp");
+    setCustomProtocol("acp");
+    setCustomModels("");
+    setCustomTestStatus(null);
+  }, []);
+
   const scopeOptions = useMemo(() => {
     const options: { value: string; label: string; icon?: ReactNode }[] = [
       {
@@ -3499,12 +3729,26 @@ function ProvidersPage({
         id="agent-clis"
         title="Agent CLIs"
         action={
-          <Select
-            label="Provider defaults scope"
-            value={scope}
-            options={scopeOptions}
-            onChange={setScope}
-          />
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <SecondaryButton
+              onClick={() => {
+                if (addingCustomCli) {
+                  resetCustomForm();
+                } else {
+                  resetCustomForm();
+                  setAddingCustomCli(true);
+                }
+              }}
+            >
+              {addingCustomCli ? "Cancel" : "+ Add Custom CLI"}
+            </SecondaryButton>
+            <Select
+              label="Provider defaults scope"
+              value={scope}
+              options={scopeOptions}
+              onChange={setScope}
+            />
+          </div>
         }
         description={
           project
@@ -3549,6 +3793,165 @@ function ProvidersPage({
               onModelChange={onModelChange}
               onPickerVisible={(visible) => onPickerVisible(harness, visible)}
             />
+          );
+        })}
+
+        {addingCustomCli && (
+          <div className="border-b border-content/5 bg-content/[0.02] px-4 py-3.5 flex flex-col gap-2.5">
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                type="text"
+                placeholder="Display Name (e.g. My Agent)"
+                value={customName}
+                onChange={(e) => setCustomName(e.target.value)}
+                className="h-8 w-full rounded-md border border-content/10 bg-content/[0.04] px-2.5 text-[12px] text-content outline-none placeholder:text-content/35 focus:border-accent/45"
+              />
+              <input
+                type="text"
+                placeholder="Command / Binary (e.g. my-agent)"
+                value={customCommand}
+                onChange={(e) => setCustomCommand(e.target.value)}
+                className="h-8 w-full rounded-md border border-content/10 bg-content/[0.04] px-2.5 font-mono text-[12px] text-content outline-none placeholder:font-sans placeholder:text-content/35 focus:border-accent/45"
+              />
+            </div>
+            <div className="grid grid-cols-[140px_1fr] gap-2 items-center">
+              <Select
+                label="Protocol"
+                value={customProtocol}
+                options={[
+                  { value: "acp", label: "ACP (stdio)" },
+                  { value: "generic", label: "Generic CLI" },
+                ]}
+                onChange={(v) => {
+                  const next = v as CustomCliProtocol;
+                  setCustomProtocol(next);
+                  if (next === "acp" && !customArgs.trim()) setCustomArgs("--acp");
+                  if (next === "generic" && customArgs === "--acp") setCustomArgs("-p {prompt}");
+                }}
+              />
+              <input
+                type="text"
+                placeholder="Args template (e.g. --acp or -p {prompt})"
+                value={customArgs}
+                onChange={(e) => setCustomArgs(e.target.value)}
+                className="h-8 w-full rounded-md border border-content/10 bg-content/[0.04] px-2.5 font-mono text-[12px] text-content outline-none placeholder:font-sans placeholder:text-content/35 focus:border-accent/45"
+              />
+            </div>
+            <input
+              type="text"
+              placeholder="Optional models (comma-separated, e.g. default, fast)"
+              value={customModels}
+              onChange={(e) => setCustomModels(e.target.value)}
+              className="h-8 w-full rounded-md border border-content/10 bg-content/[0.04] px-2.5 text-[12px] text-content outline-none placeholder:text-content/35 focus:border-accent/45"
+            />
+            <div className="flex items-center justify-between gap-2 pt-0.5">
+              <span className="text-[11px] text-content/70">{customTestStatus ?? ""}</span>
+              <div className="flex items-center gap-2">
+                <SecondaryButton
+                  onClick={() => {
+                    setCustomTestStatus("Checking…");
+                    void testCustomCliBinary(customCommand).then((res) => {
+                      setCustomTestStatus(
+                        res.ok ? `Found: ${res.path}` : `Not found: ${res.error ?? "unknown"}`,
+                      );
+                    });
+                  }}
+                >
+                  Test
+                </SecondaryButton>
+                <SecondaryButton
+                  onClick={() => {
+                    if (!customName.trim() || !customCommand.trim()) {
+                      setCustomTestStatus("Display Name and Command are required.");
+                      return;
+                    }
+                    const payload = {
+                      name: customName.trim(),
+                      command: customCommand.trim(),
+                      argsTemplate: customArgs.trim(),
+                      protocol: customProtocol,
+                      models: customModels
+                        .split(",")
+                        .map((m) => m.trim())
+                        .filter(Boolean),
+                    };
+                    if (editingCustomCliId) {
+                      updateCustomCli(editingCustomCliId, payload);
+                    } else {
+                      addCustomCli({ ...payload, enabled: true });
+                    }
+                    resetCustomForm();
+                  }}
+                >
+                  {editingCustomCliId ? "Update CLI" : "Save CLI"}
+                </SecondaryButton>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {customClis.map((cli) => {
+          const testStatus = customRowTestById[cli.id];
+          return (
+            <Row
+              key={cli.id}
+              label={cli.name}
+              description={
+                testStatus
+                  ? `${cli.protocol.toUpperCase()} · ${cli.command} ${cli.argsTemplate} — ${testStatus}`
+                  : `${cli.protocol.toUpperCase()} · ${cli.command} ${cli.argsTemplate}`.trim()
+              }
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <SecondaryButton
+                  onClick={() => {
+                    setCustomRowTestById((prev) => ({
+                      ...prev,
+                      [cli.id]: "Checking…",
+                    }));
+                    void testCustomCliBinary(cli.command).then((res) => {
+                      setCustomRowTestById((prev) => ({
+                        ...prev,
+                        [cli.id]: res.ok
+                          ? `Found: ${res.path}`
+                          : `Not found: ${res.error ?? "unknown"}`,
+                      }));
+                    });
+                  }}
+                >
+                  Test
+                </SecondaryButton>
+                <SecondaryButton
+                  onClick={() => {
+                    setEditingCustomCliId(cli.id);
+                    setCustomName(cli.name);
+                    setCustomCommand(cli.command);
+                    setCustomArgs(cli.argsTemplate);
+                    setCustomProtocol(cli.protocol);
+                    setCustomModels(cli.models.join(", "));
+                    setCustomTestStatus(null);
+                    setAddingCustomCli(true);
+                  }}
+                >
+                  Edit
+                </SecondaryButton>
+                <Toggle
+                  on={cli.enabled}
+                  onChange={(enabled) => updateCustomCli(cli.id, { enabled })}
+                  label={`Enable ${cli.name}`}
+                />
+                <SecondaryButton
+                  onClick={() => {
+                    if (editingCustomCliId === cli.id) {
+                      resetCustomForm();
+                    }
+                    removeCustomCli(cli.id);
+                  }}
+                >
+                  Remove
+                </SecondaryButton>
+              </div>
+            </Row>
           );
         })}
       </Group>
@@ -3991,6 +4394,7 @@ function ProviderRow({
 }) {
   const models = modelsFor(harness);
   const available = isHarnessAvailable(harness);
+  const [retrying, setRetrying] = useState(false);
   const current =
     models.length > 0 ? resolveModel(harness, selectedModel) : null;
 
@@ -4056,7 +4460,25 @@ function ProviderRow({
             disabled={pickerLocked}
           />
         </div>
-      ) : null}
+      ) : (
+        <SecondaryButton
+          onClick={() => {
+            if (retrying) return;
+            setRetrying(true);
+            void probeHarnessAvailability({ force: true })
+              .then(() => {
+                if (isHarnessAvailable(harness)) {
+                  return refreshHarnessCatalogs([harness], { force: true });
+                }
+                return undefined;
+              })
+              .finally(() => setRetrying(false));
+          }}
+          disabled={retrying}
+        >
+          {retrying ? "Checking…" : "Retry"}
+        </SecondaryButton>
+      )}
     </Row>
   );
 }

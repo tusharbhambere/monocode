@@ -71,6 +71,31 @@ enum Call {
     TranscriptDrop {
         transcript_id: u64,
     },
+    #[serde(rename_all = "camelCase")]
+    RelayDeriveKey {
+        pairing_secret_base64: String,
+        room_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    RelayEncrypt {
+        key_base64: String,
+        room_id: String,
+        sender_id: String,
+        seq: u64,
+        plaintext: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    RelayDecrypt {
+        key_base64: String,
+        envelope: crate::relay_crypto::RelayEnvelope,
+    },
+    RelayEcdhKeypair,
+    #[serde(rename_all = "camelCase")]
+    RelayEcdhAgree {
+        handle_id: u64,
+        peer_public_key_base64: String,
+        room_id: String,
+    },
 }
 fn runtime() -> &'static tokio::runtime::Runtime {
     static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
@@ -92,6 +117,11 @@ type TranscriptHandle = Arc<Mutex<crate::transcript::Transcript>>;
 fn transcripts() -> &'static Mutex<HashMap<u64, TranscriptHandle>> {
     static TRANSCRIPTS: OnceLock<Mutex<HashMap<u64, TranscriptHandle>>> = OnceLock::new();
     TRANSCRIPTS.get_or_init(Default::default)
+}
+fn ecdh_keys() -> &'static Mutex<HashMap<u64, crate::relay_crypto::EphemeralEcdh>> {
+    static ECDH_KEYS: OnceLock<Mutex<HashMap<u64, crate::relay_crypto::EphemeralEcdh>>> =
+        OnceLock::new();
+    ECDH_KEYS.get_or_init(Default::default)
 }
 fn update_transcript(id: u64, command: Value) -> LinkResult<Value> {
     let handle = transcripts()
@@ -196,6 +226,53 @@ fn execute(input: &str) -> LinkResult<Value> {
             transcripts().lock().unwrap().remove(&transcript_id);
             Ok(Value::Null)
         }
+        Call::RelayDeriveKey {
+            pairing_secret_base64,
+            room_id,
+        } => Ok(json!({
+            "keyBase64": crate::relay_crypto::derive_key(&pairing_secret_base64, &room_id)?
+        })),
+        Call::RelayEncrypt {
+            key_base64,
+            room_id,
+            sender_id,
+            seq,
+            plaintext,
+        } => serde_json::to_value(crate::relay_crypto::encrypt(
+            &key_base64,
+            &room_id,
+            &sender_id,
+            seq,
+            &plaintext,
+        )?)
+        .map_err(|e| e.to_string()),
+        Call::RelayDecrypt {
+            key_base64,
+            envelope,
+        } => Ok(json!({
+            "plaintext": crate::relay_crypto::decrypt(&key_base64, &envelope)?
+        })),
+        Call::RelayEcdhKeypair => {
+            static NEXT_ECDH: AtomicU64 = AtomicU64::new(1);
+            let pair = crate::relay_crypto::EphemeralEcdh::generate()?;
+            let pub_b64 = pair.public_base64.clone();
+            let id = NEXT_ECDH.fetch_add(1, Ordering::Relaxed);
+            ecdh_keys().lock().unwrap().insert(id, pair);
+            Ok(json!({ "handleId": id, "publicKeyBase64": pub_b64 }))
+        }
+        Call::RelayEcdhAgree {
+            handle_id,
+            peer_public_key_base64,
+            room_id,
+        } => {
+            let pair = ecdh_keys()
+                .lock()
+                .unwrap()
+                .remove(&handle_id)
+                .ok_or("Unknown ECDH handle")?;
+            let key_base64 = pair.agree(&peer_public_key_base64, &room_id)?;
+            Ok(json!({ "keyBase64": key_base64 }))
+        }
     }
 }
 fn call(input: &str) -> String {
@@ -273,5 +350,57 @@ mod tests {
             )["ok"],
             false
         );
+    }
+
+    #[test]
+    fn relay_e2ee_ffi_derive_encrypt_decrypt_and_ecdh_vector() {
+        let invoke =
+            |input: Value| -> Value { serde_json::from_str(&call(&input.to_string())).unwrap() };
+        // Fixed 32-byte pairing secret vector verified across daemon & mobile-link.
+        let secret_b64 = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+        let derived = invoke(json!({
+            "operation": "relayDeriveKey",
+            "pairingSecretBase64": secret_b64,
+            "roomId": "room-vector-1"
+        }));
+        assert_eq!(derived["ok"], true);
+        let key_b64 = derived["result"]["keyBase64"].as_str().unwrap().to_string();
+
+        let enc = invoke(json!({
+            "operation": "relayEncrypt",
+            "keyBase64": key_b64,
+            "roomId": "room-vector-1",
+            "senderId": "android-1",
+            "seq": 1,
+            "plaintext": "{\"method\":\"workspace.list\"}"
+        }));
+        assert_eq!(enc["ok"], true);
+        let dec = invoke(json!({
+            "operation": "relayDecrypt",
+            "keyBase64": derived["result"]["keyBase64"],
+            "envelope": enc["result"]
+        }));
+        assert_eq!(dec["ok"], true);
+        assert_eq!(
+            dec["result"]["plaintext"],
+            "{\"method\":\"workspace.list\"}"
+        );
+
+        let a = invoke(json!({ "operation": "relayEcdhKeypair" }));
+        let b = invoke(json!({ "operation": "relayEcdhKeypair" }));
+        let ka = invoke(json!({
+            "operation": "relayEcdhAgree",
+            "handleId": a["result"]["handleId"],
+            "peerPublicKeyBase64": b["result"]["publicKeyBase64"],
+            "roomId": "room-ecdh"
+        }));
+        let kb = invoke(json!({
+            "operation": "relayEcdhAgree",
+            "handleId": b["result"]["handleId"],
+            "peerPublicKeyBase64": a["result"]["publicKeyBase64"],
+            "roomId": "room-ecdh"
+        }));
+        assert_eq!(ka["ok"], true);
+        assert_eq!(ka["result"]["keyBase64"], kb["result"]["keyBase64"]);
     }
 }

@@ -121,6 +121,26 @@ export type AgentAppHost = {
     base: string,
     existing: boolean,
   ): Promise<Worktree>;
+  openPreview?(options: {
+    url?: string;
+    worktreeCwd?: string;
+    reveal?: boolean;
+  }): Promise<{ previewId: string; url: string; title?: string }>;
+  snapshotPreview?(options: {
+    previewId?: string;
+    url?: string;
+    selector?: string;
+    fullPage?: boolean;
+    returnBase64?: boolean;
+  }): Promise<{
+    previewId: string;
+    url: string;
+    path?: string;
+    width: number;
+    height: number;
+    byteSize: number;
+    dataUrl?: string;
+  }>;
   notes(): Promise<Note[]>;
   note(id: string): Promise<Note | null>;
   saveNote(note: NoteUpsert): Promise<Note>;
@@ -199,6 +219,11 @@ const FIELDS = new Map<string, readonly string[]>([
   ],
   ["worktrees.list", ["project"]],
   ["worktrees.create", ["branch", "base", "existing", "project"]],
+  ["preview.open", ["url", "worktreeCwd", "reveal"]],
+  [
+    "preview.snapshot",
+    ["previewId", "url", "selector", "fullPage", "returnBase64"],
+  ],
   ["folders.list", ["project"]],
   ["folders.move", ["sessionId", "folderId", "newFolderName", "project"]],
   ["notes.list", ["limit", "offset"]],
@@ -1136,6 +1161,42 @@ export async function handleAgentApp(
       if (existing && base)
         throw new Error("base cannot be set for an existing branch");
       return host.createWorktree(cwd, branch, base ?? "HEAD", existing);
+    }
+    case "preview.open": {
+      if (!host.openPreview)
+        throw new Error("Embedded App Preview is unavailable in this host");
+      const url = optionalString(input.url, "url", 2048);
+      const worktreeCwd = optionalString(input.worktreeCwd, "worktreeCwd", 1024);
+      if (input.reveal !== undefined && typeof input.reveal !== "boolean")
+        throw new Error("reveal must be a boolean");
+      return host.openPreview({
+        ...(url ? { url } : {}),
+        ...(worktreeCwd ? { worktreeCwd } : {}),
+        ...(input.reveal !== undefined ? { reveal: input.reveal } : {}),
+      });
+    }
+    case "preview.snapshot": {
+      if (!host.snapshotPreview)
+        throw new Error("Embedded App Preview is unavailable in this host");
+      const previewId = optionalString(input.previewId, "previewId", 128);
+      const url = optionalString(input.url, "url", 2048);
+      const selector = optionalString(input.selector, "selector", 1024);
+      if (input.fullPage !== undefined && typeof input.fullPage !== "boolean")
+        throw new Error("fullPage must be a boolean");
+      if (
+        input.returnBase64 !== undefined &&
+        typeof input.returnBase64 !== "boolean"
+      )
+        throw new Error("returnBase64 must be a boolean");
+      return host.snapshotPreview({
+        ...(previewId ? { previewId } : {}),
+        ...(url ? { url } : {}),
+        ...(selector ? { selector } : {}),
+        ...(input.fullPage !== undefined ? { fullPage: input.fullPage } : {}),
+        ...(input.returnBase64 !== undefined
+          ? { returnBase64: input.returnBase64 }
+          : {}),
+      });
     }
     case "folders.list": {
       const cwd = requireProject(source, input, host);

@@ -64,6 +64,7 @@ import { ArtifactCard } from "../../artifacts/ui/ArtifactCard";
 import { artifactCards } from "../../artifacts/artifacts";
 
 import { TerminalSpinner } from "./TerminalSpinner";
+import { ThoughtLine } from "../../../shared/ui/ThoughtLine";
 import { Popover } from "../../../shared/ui/Popover";
 import { ProjectMascot } from "../../projects/ui/ProjectMascot";
 import { PixelMascot } from "../../projects/ui/PixelMascot";
@@ -97,6 +98,7 @@ import { resolveModel } from "../model/models";
 import { harnessForTurn } from "../model/secondOpinion";
 import { TranscriptTurnCache } from "../model/transcriptTurnCache";
 import { Shimmer } from "../../../shared/ui/Shimmer";
+import { MonoCodeLogo } from "../../../shared/ui/MonoCodeLogo";
 import {
   hasPendingApproval,
   HARNESS_TITLE,
@@ -1426,6 +1428,10 @@ function AgentTranscriptComponent({
                 <InitialThinking
                   key={item.blocks[0].id}
                   live={visible && !settled}
+                  blocks={item.blocks}
+                  cwd={cwd}
+                  backgroundTasks={backgroundTasks}
+                  onOpenFile={onOpenFile}
                 />
               ) : (
                 <ActivityPhases
@@ -1671,7 +1677,25 @@ function AgentTranscriptComponent({
                   if (itemIndex !== foldLineAt) return [row, ...cards];
                   return [foldLineRow, row, ...cards];
                 })
-                .concat(foldLineAt >= items.length ? [foldLineRow] : [])}
+                .concat(
+                  foldLineAt >= items.length
+                    ? [
+                        foldLineRow,
+                        ...(live && !inlineWork && initialThinkingAt < 0
+                          ? [
+                              <InitialThinking
+                                key="live-initial-thinking"
+                                live={true}
+                                blocks={turn.filter(isThinkingBlock)}
+                                cwd={cwd}
+                                backgroundTasks={backgroundTasks}
+                                onOpenFile={onOpenFile}
+                              />,
+                            ]
+                          : []),
+                      ]
+                    : [],
+                )}
               {settled &&
                 proposals
                   .filter((block) => block.orchestration?.status !== "planning")
@@ -1874,19 +1898,135 @@ function DaySeparator({ at }: { at: number }) {
   );
 }
 
+function cleanThinkingStep(raw: string): string {
+  const cleaned = raw
+    .replace(/^#{1,6}\s+/, "")
+    .replace(/^[-*•]\s+/, "")
+    .replace(/^\d+\.\s+/, "")
+    .replace(/\*\*(.+?)\*\*/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .trim();
+  if (cleaned.length <= 88) return cleaned;
+  return `${cleaned.slice(0, 85).trimEnd()}…`;
+}
+
+function extractDynamicThinking(
+  blocks: readonly Block[] = [],
+  cwd?: string,
+  backgroundTasks?: readonly string[],
+): { steps: string[]; reasoningMarkdown: string } {
+  const steps: string[] = [];
+  const seen = new Set<string>();
+  const pushStep = (candidate: string) => {
+    const step = cleanThinkingStep(candidate);
+    if (!step || seen.has(step)) return;
+    seen.add(step);
+    steps.push(step);
+  };
+
+  const reasoningParts: string[] = [];
+  for (const block of blocks) {
+    if (isThinkingBlock(block)) {
+      const trimmed = block.text.trim();
+      if (!trimmed) continue;
+      reasoningParts.push(trimmed);
+      const lines = trimmed
+        .split(/\r?\n+/)
+        .map((line) => line.trim())
+        .filter(Boolean);
+      const structured = lines.filter(
+        (line) =>
+          /^#{1,6}\s+/.test(line) ||
+          /^\*\*[^*]+\*\*/.test(line) ||
+          /^[-*•]\s+/.test(line) ||
+          /^\d+\.\s+/.test(line),
+      );
+      const sourceLines = structured.length > 0 ? structured : lines;
+      for (const line of sourceLines) {
+        pushStep(line);
+        if (steps.length >= 8) break;
+      }
+    } else if (block.tool) {
+      pushStep(toolCallLabel(block, cwd));
+    }
+    if (steps.length >= 8) break;
+  }
+
+  if (steps.length === 0 && backgroundTasks?.length) {
+    for (const task of backgroundTasks) {
+      pushStep(task);
+      if (steps.length >= 4) break;
+    }
+  }
+
+  return {
+    steps,
+    reasoningMarkdown: reasoningParts.join("\n\n"),
+  };
+}
+
 /** Placeholder for private reasoning before the first assistant text arrives. */
 function InitialThinking({
   live,
   embedded = false,
+  blocks = [],
+  cwd,
+  backgroundTasks,
+  onOpenFile,
 }: {
   live: boolean;
   embedded?: boolean;
+  blocks?: readonly Block[];
+  cwd?: string;
+  backgroundTasks?: readonly string[];
+  onOpenFile?: (path: string) => void;
 }) {
+  const [wasLive, setWasLive] = useState(live);
+  useEffect(() => {
+    if (live) setWasLive(true);
+  }, [live]);
+
+  const { steps, reasoningMarkdown } = extractDynamicThinking(
+    blocks,
+    cwd,
+    backgroundTasks,
+  );
+  const hasLongBody =
+    Boolean(reasoningMarkdown) &&
+    (reasoningMarkdown.includes("\n") || reasoningMarkdown.length > 100);
+  const hasDetails = steps.length > 0 || Boolean(reasoningMarkdown);
+  const activeStep = steps[steps.length - 1];
+  const liveLabel =
+    activeStep && !hasLongBody && steps.length === 1 ? activeStep : "Thinking…";
+
   return (
     <div
-      className={`min-w-0 pt-3 pb-1 font-sans text-sm text-content/50 ${embedded ? "" : "px-4"}`}
+      className={`min-w-0 pt-3 pb-1 font-sans text-content/70 ${embedded ? "" : "px-4"}`}
     >
-      {live ? <Shimmer duration={1.6}>Thinking…</Shimmer> : "Thinking…"}
+      <ThoughtLine
+        working={live}
+        label={liveLabel}
+        doneLabel="Thought for"
+        glyph="monocode"
+        steps={steps}
+        collapsible={hasDetails}
+        defaultOpen={hasDetails}
+        collapseOnSettle
+        showTimer={live || wasLive}
+        fontSize={13.5}
+        breathPeriod={1.6}
+        breathDepth={0.4}
+        settleDuration={350}
+      >
+        {hasLongBody ? (
+          <AgentMarkdown
+            className="agent-reasoning"
+            text={reasoningMarkdown}
+            cwd={cwd}
+            onOpenFile={onOpenFile}
+          />
+        ) : null}
+      </ThoughtLine>
     </div>
   );
 }
@@ -3052,6 +3192,11 @@ function WorkFoldLine({
               name={agentMascot.mascot}
               color={agentMascot.color}
               still
+              className={`size-3.5 shrink-0 ${expandable ? "group-hover:opacity-0" : ""}`}
+            />
+          ) : live ? (
+            <MonoCodeLogo
+              variant="loader"
               className={`size-3.5 shrink-0 ${expandable ? "group-hover:opacity-0" : ""}`}
             />
           ) : harness ? (
@@ -4403,68 +4548,68 @@ function ActivityThinkingRow({
   bare?: boolean;
   onOpenFile?: (path: string) => void;
 }) {
-  const [open, setOpen] = useState(false);
   const text = proseSummary(block.text) || "Thinking";
-  // In a group the rail is the bullet, so there is nothing to breathe while
-  // reasoning streams in — the line itself does.
-  const pulse = block.streaming ? "zen-thinking-pulse" : "";
-  const icon = bare ? null : (
-    <Minus
-      className={`size-3.5 shrink-0 text-content/40 ${pulse}`}
-      strokeWidth={1.75}
-    />
-  );
-  const label = (
-    <span
-      className={`min-w-0 flex-1 truncate font-sans text-sm text-content/50 ${
-        bare ? pulse : ""
-      }`}
-    >
-      {text}
-    </span>
-  );
+  const streaming = Boolean(block.streaming);
+  const [wasStreaming, setWasStreaming] = useState(streaming);
+  useEffect(() => {
+    if (streaming) setWasStreaming(true);
+  }, [streaming]);
+  const { steps, reasoningMarkdown } = extractDynamicThinking([block], cwd);
+  const hasLongBody =
+    Boolean(reasoningMarkdown) &&
+    (reasoningMarkdown.includes("\n") || reasoningMarkdown.length > 100);
 
   if (!expandable) {
     return (
       <div
         aria-label={`Thinking: ${text}`}
-        className="flex min-w-0 items-center gap-1.5 py-1"
+        className="min-w-0 py-1 text-content/60"
       >
-        {icon}
-        {label}
+        <ThoughtLine
+          working={streaming}
+          label={text}
+          doneLabel={text}
+          glyph={bare ? "none" : "monocode"}
+          steps={steps}
+          collapsible={steps.length > 0}
+          defaultOpen={false}
+          collapseOnSettle
+          showTimer={streaming || wasStreaming}
+          fontSize={13.5}
+          breathPeriod={1.6}
+          breathDepth={0.38}
+          settleDuration={350}
+        />
       </div>
     );
   }
 
   return (
-    <div className="flex min-w-0 flex-col">
-      <button
-        type="button"
-        aria-expanded={open}
-        aria-label={open ? "Hide thinking" : `Show thinking: ${text}`}
-        onClick={() => setOpen((value) => !value)}
-        className="group flex min-w-0 items-center gap-1.5 py-1 text-left"
+    <div className="min-w-0 py-1 text-content/60">
+      <ThoughtLine
+        working={streaming}
+        label={text}
+        doneLabel={text}
+        glyph={bare ? "none" : "monocode"}
+        steps={steps}
+        collapsible
+        defaultOpen={streaming}
+        collapseOnSettle
+        showTimer={streaming || wasStreaming}
+        fontSize={13.5}
+        breathPeriod={1.6}
+        breathDepth={0.38}
+        settleDuration={350}
       >
-        {icon}
-        <span
-          className={`min-w-0 flex-1 truncate font-sans text-sm text-content/50 transition-colors duration-200 group-hover:text-content/75 ${
-            bare ? pulse : ""
-          }`}
-        >
-          {/* Open, the body starts with the paragraph the summary came from. */}
-          {open ? "Thinking" : text}
-        </span>
-      </button>
-      {open ? (
-        <div className={`min-w-0 pb-2 ${bare ? "" : "pl-5"}`}>
+        {hasLongBody || steps.length === 0 ? (
           <AgentMarkdown
             className="agent-reasoning"
             text={block.text}
             cwd={cwd}
             onOpenFile={onOpenFile}
           />
-        </div>
-      ) : null}
+        ) : null}
+      </ThoughtLine>
     </div>
   );
 }
@@ -4629,7 +4774,7 @@ function ActivityToolRow({
 }
 
 function MonoCodeMark({ className = "size-4" }: { className?: string }) {
-  return <img src="/monocode.png" alt="" className={`shrink-0 ${className}`} />;
+  return <MonoCodeLogo variant="mark" className={`shrink-0 ${className}`} />;
 }
 
 /** MonoCode commands read like the other activity rows; failures expose their output. */

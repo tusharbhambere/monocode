@@ -1,12 +1,13 @@
 import * as Haptics from "expo-haptics";
 import { useLocalSearchParams } from "expo-router";
 import { Fragment } from "react";
-import { Alert, StyleSheet, Text, View } from "react-native";
+import { StyleSheet, Text, View } from "react-native";
 
 import { useOffline } from "@/features/connection/ConnectionNotice";
 import { ProjectMascot } from "@/features/mascots/ProjectMascot";
 import { SettingsPage, SettingsRow } from "@/features/settings/SettingsUI";
 import { useWorkspace } from "@/features/workspace/WorkspaceProvider";
+import { showAlert } from "@/ui/alert";
 import { Icon } from "@/ui/Icon";
 import { radii, themedStyles, useColors } from "@/ui/theme";
 
@@ -26,7 +27,7 @@ export default function MonoProjectsScreen() {
     const assigned = mono.projectIds.includes(projectId);
     editMono(mono, assigned ? { removeProject: projectId } : { addProject: projectId }).catch(
       (reason: unknown) =>
-        Alert.alert("Couldn’t save", reason instanceof Error ? reason.message : String(reason)),
+        showAlert("Couldn’t save", reason instanceof Error ? reason.message : String(reason)),
     );
   };
   return (

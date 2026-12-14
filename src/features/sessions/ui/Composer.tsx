@@ -100,6 +100,11 @@ import { AccessPicker } from "./AccessPicker";
 import { ComposerRunner } from "./ComposerRunner";
 import { ContextMeter } from "./ContextMeter";
 import { AttachmentChip } from "./AttachmentChip";
+import { ElementContextPill } from "./ElementContextPill";
+import {
+  formatElementPromptBlock,
+  type UiElementContext,
+} from "../../preview/model/elementContext";
 import { BranchPicker } from "../../source-control/ui/BranchPicker";
 import { WorktreePicker } from "../../source-control/ui/WorktreePicker";
 import {
@@ -116,6 +121,19 @@ import { InboxMiniCard } from "../../inbox/ui/InboxMiniCard";
 import { NoteMiniCard } from "../../notes/ui/NoteMiniCard";
 import { HandoffMiniCard } from "./HandoffMiniCard";
 import { ModelControlPills, ModelPicker } from "./ModelPicker";
+import { RaceModelsButton } from "./RaceModelsButton";
+import { VoicePill, type VoicePillHandle } from "../../../shared/ui/VoicePill";
+import { useVoiceDictation } from "../model/useVoiceDictation";
+import {
+  MicPermissionModal,
+  type MicPermissionModalMode,
+} from "./MicPermissionModal";
+import {
+  ComposerSparks,
+  isMaxEffortSelected,
+  type TypingEnergy,
+} from "./ComposerSparks";
+import type { RaceCandidateTarget } from "../model/abRace";
 import { QuestionForm } from "./QuestionForm";
 import { MessageQueue } from "./MessageQueue";
 import { SkillPicker } from "../../skills/ui/SkillPicker";
@@ -128,8 +146,10 @@ import {
   loadComposerRunner,
   loadModelControls,
   loadNotesEnabled,
+  loadVoiceDictation,
   subscribeModelControls,
   subscribeNotesEnabled,
+  subscribeVoiceDictation,
 } from "../../settings/model/settings";
 import {
   isNoteMentionPath,
@@ -234,6 +254,7 @@ type Props = {
   context?: ContextUsage;
   compactSupported?: boolean;
   quoteRequest?: QuoteRequest;
+  elementContextRequest?: { id: number; element: UiElementContext };
   initialDraft?: string;
   draftResetToken?: number;
   inboxCard?: InboxComposerCard;
@@ -265,6 +286,7 @@ type Props = {
   onModelSettingsChange?: (settings: Record<string, string>) => void;
   onRuntimeModeChange: (mode: RuntimeMode) => void;
   onQuoteRequestConsumed?: (id: number) => void;
+  onElementContextConsumed?: (id: number) => void;
   onInboxCardDismiss?: () => void;
   onNoteCardDismiss?: () => void;
   onHandoffCardDismiss?: () => void;
@@ -275,6 +297,11 @@ type Props = {
     attachments: Attachment[],
     options?: ComposerTurnOptions,
   ) => boolean | void;
+  onStartRace?: (
+    prompt: string,
+    targets: RaceCandidateTarget[],
+    attachments?: Attachment[],
+  ) => void;
   /** `draft` opens the side question with the text unsent, for a typed `/btw `. */
   onBtwCommand?: (
     text: string,
@@ -362,6 +389,7 @@ export function Composer({
   context,
   compactSupported = false,
   quoteRequest,
+  elementContextRequest,
   initialDraft,
   draftResetToken,
   inboxCard,
@@ -391,6 +419,7 @@ export function Composer({
   onModelSettingsChange,
   onRuntimeModeChange,
   onQuoteRequestConsumed,
+  onElementContextConsumed,
   onInboxCardDismiss,
   onBtwCommand,
   onNoteCardDismiss,
@@ -398,6 +427,7 @@ export function Composer({
   onQuestionReply,
   onQuestionInteraction,
   onSubmit,
+  onStartRace,
   canSaveDraft = false,
   onSaveDraft,
   onStop,
@@ -475,6 +505,10 @@ export function Composer({
       !!handoffCard,
   );
   const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [elementContexts, setElementContexts] = useState<UiElementContext[]>([]);
+  const elementContextsRef = useRef<UiElementContext[]>([]);
+  elementContextsRef.current = elementContexts;
+  const consumedElementIdRef = useRef<number | null>(null);
   const [pasteError, setPasteError] = useState<string | null>(null);
   const [plusOpen, setPlusOpen] = useState(false);
   const [planSelected, setPlanSelected] = useState(false);
@@ -517,6 +551,11 @@ export function Composer({
     loadNotesEnabled,
     () => true,
   );
+  const voiceDictationEnabled = useSyncExternalStore(
+    subscribeVoiceDictation,
+    loadVoiceDictation,
+    () => true,
+  );
   const modelControls = useSyncExternalStore(
     subscribeModelControls,
     loadModelControls,
@@ -528,7 +567,37 @@ export function Composer({
   const [mentionActive, setMentionActive] = useState(0);
   const [resendEdited, setResendEdited] = useState(false);
   const [runnerEnabled, setRunnerEnabled] = useState(loadComposerRunner);
+  const [micModalMode, setMicModalMode] = useState<MicPermissionModalMode | null>(
+    null,
+  );
+  const voicePillRef = useRef<VoicePillHandle | null>(null);
+  const typingEnergyRef = useRef<TypingEnergy>({ energy: 0, strokes: 0 });
+  const maxEffortActive = isMaxEffortSelected(harness, model, modelSettings);
   const autocorrect = useComposerAutocorrect();
+  const voice = useVoiceDictation({
+    getText: () => ref.current?.value ?? "",
+    getSelection: () => ({
+      start: ref.current?.selectionStart ?? (ref.current?.value.length ?? 0),
+      end: ref.current?.selectionEnd ?? (ref.current?.value.length ?? 0),
+    }),
+    setText: (nextText, caret) => {
+      const textarea = ref.current;
+      if (textarea) {
+        textarea.value = nextText;
+        textarea.style.height = "auto";
+        textarea.style.height = `${Math.min(textarea.scrollHeight, 240)}px`;
+        try {
+          textarea.setSelectionRange(caret, caret);
+        } catch {
+          // ignore
+        }
+      }
+      setDraft(nextText);
+      onDraftChange?.(nextText);
+      syncHasValue(nextText, attachmentsRef.current);
+    },
+    onAbort: () => voicePillRef.current?.stop(),
+  });
   const [runnerLive, setRunnerLive] = useState(
     () => busy && loadComposerRunner(),
   );
@@ -545,6 +614,7 @@ export function Composer({
   const navigationEmpty =
     draft.length === 0 &&
     attachments.length === 0 &&
+    elementContexts.length === 0 &&
     !inboxCard &&
     !noteCard &&
     !handoffCard;
@@ -636,10 +706,15 @@ export function Composer({
   }, [executionCwd, files, mention?.query, mentionOpen, notes, notesEnabled]);
 
   const syncHasValue = useCallback(
-    (text: string, files: Attachment[]) => {
+    (
+      text: string,
+      files: Attachment[],
+      elements: UiElementContext[] = elementContextsRef.current,
+    ) => {
       setHasValue(
         text.trim().length > 0 ||
           files.length > 0 ||
+          elements.length > 0 ||
           !!inboxCard ||
           !!noteCard ||
           !!handoffCard,
@@ -1018,6 +1093,28 @@ export function Composer({
     }
     onQuoteRequestConsumed?.(quoteRequest.id);
   }, [onQuoteRequestConsumed, quoteRequest, syncHasValue]);
+
+  useEffect(() => {
+    if (!elementContextRequest) return;
+    if (consumedElementIdRef.current === elementContextRequest.id) return;
+    consumedElementIdRef.current = elementContextRequest.id;
+    const { element } = elementContextRequest;
+    const nextElements = [...elementContextsRef.current.slice(-7), element];
+    elementContextsRef.current = nextElements;
+    setElementContexts(nextElements);
+    if (element.screenshot && attachmentsSupported) {
+      addAttachments([element.screenshot]);
+    }
+    syncHasValue(ref.current?.value ?? "", attachmentsRef.current, nextElements);
+    onElementContextConsumed?.(elementContextRequest.id);
+    ref.current?.focus();
+  }, [
+    addAttachments,
+    attachmentsSupported,
+    elementContextRequest,
+    onElementContextConsumed,
+    syncHasValue,
+  ]);
 
   // `/btw ` opens the side conversation as soon as it is typed, carrying any
   // text after it over as the unsent side question.
@@ -1413,7 +1510,23 @@ export function Composer({
         ? `/operator ${text}`
         : text;
     const files = attachmentsRef.current;
-    if (!text && files.length === 0 && !noteCard && !handoffCard) return;
+    const pickedElements = elementContextsRef.current;
+    if (
+      !text &&
+      files.length === 0 &&
+      pickedElements.length === 0 &&
+      !noteCard &&
+      !handoffCard
+    )
+      return;
+    const elementPrefix = pickedElements
+      .map(formatElementPromptBlock)
+      .join("\n\n");
+    const submitBody = elementPrefix
+      ? submittedText
+        ? `${elementPrefix}\n\n${submittedText}`
+        : elementPrefix
+      : submittedText;
     // Clear the parent draft before onSubmit. The app can synchronously remount
     // the composer when the first message leaves an empty session (EmptySession →
     // docked layout). If draftRef still holds the sent text, the new instance
@@ -1426,8 +1539,8 @@ export function Composer({
     onDraftChange?.("");
     const accepted = onSubmit(
       mcpContextText(
-        taggedMcpServers(submittedText, selectedMcp),
-        submittedText,
+        taggedMcpServers(submitBody, selectedMcp),
+        submitBody,
       ),
       files,
       {
@@ -1443,6 +1556,8 @@ export function Composer({
               onResendRejected: ({ providerRewound }) => {
                 if (draftRevisionRef.current !== resendDraftRevision) return;
                 restoreDraft(text, files, resendBorrowedAttachmentIds);
+                elementContextsRef.current = pickedElements;
+                setElementContexts(pickedElements);
                 setSelectedMcp(resendSelectedMcp);
                 setResendEdited(!providerRewound);
                 onEditingLastTurnChange?.(!providerRewound);
@@ -1455,7 +1570,7 @@ export function Composer({
     // orchestration is paused). Keep the user's text, files and selected mode
     // intact so resolving the blocker never destroys their work.
     if (accepted === false) {
-      restoreDraft(text, files);
+      restoreDraft(value, files);
       return;
     }
     pasteGenerationRef.current += 1;
@@ -1468,6 +1583,8 @@ export function Composer({
     borrowedAttachmentIdsRef.current.clear();
     attachmentsRef.current = [];
     setAttachments([]);
+    elementContextsRef.current = [];
+    setElementContexts([]);
     setSelectedMcp([]);
     setResendEdited(false);
     onEditingLastTurnChange?.(false);
@@ -2035,7 +2152,8 @@ export function Composer({
           ref={boxRef}
           data-composer-box
           data-composer-editing={resendEdited ? "" : undefined}
-          className={`relative z-10 border ${
+          data-effort-max={maxEffortActive ? "" : undefined}
+          className={`relative isolate z-10 border ${
             resendEdited
               ? "edit-last-turn-composer rounded-lg"
               : "rounded-lg border-content/10 has-focus:border-content/20"
@@ -2047,6 +2165,10 @@ export function Composer({
                 : "border-content/10 has-focus:border-content/20"
           }`}
         >
+          <ComposerSparks
+            active={maxEffortActive}
+            typingRef={typingEnergyRef}
+          />
           {fileDrag ? (
             <div className="pointer-events-none absolute inset-0 z-20 grid place-items-center rounded-[inherit] bg-accent/8 text-[12px] text-content/70">
               Drop files to attach
@@ -2054,8 +2176,26 @@ export function Composer({
           ) : null}
           {workspaceBarOutside ? null : workspaceBar}
 
-          {attachments.length > 0 ? (
+          {attachments.length > 0 || elementContexts.length > 0 ? (
             <div className="flex flex-wrap gap-1.5 px-3 pt-2">
+              {elementContexts.map((element) => (
+                <ElementContextPill
+                  key={element.id}
+                  element={element}
+                  onRemove={() => {
+                    const next = elementContextsRef.current.filter(
+                      (item) => item.id !== element.id,
+                    );
+                    elementContextsRef.current = next;
+                    setElementContexts(next);
+                    syncHasValue(
+                      ref.current?.value ?? "",
+                      attachmentsRef.current,
+                      next,
+                    );
+                  }}
+                />
+              ))}
               {attachments.map((file) => (
                 <AttachmentChip
                   key={file.id}
@@ -2140,6 +2280,14 @@ export function Composer({
               onSelect={(e) => syncTokensFromTextarea(e.currentTarget)}
               onInput={(e) => {
                 const el = e.currentTarget;
+                typingEnergyRef.current.energy = Math.min(
+                  1.6,
+                  typingEnergyRef.current.energy + 0.22,
+                );
+                typingEnergyRef.current.strokes = Math.min(
+                  4,
+                  typingEnergyRef.current.strokes + 1,
+                );
                 if (enterBtwFromPrefix(el)) return;
                 resizeComposer(el);
                 draftRevisionRef.current += 1;
@@ -2447,6 +2595,70 @@ export function Composer({
               </button>
             ) : null}
             <div className="flex shrink-0 items-center gap-1">
+              {onStartRace && !remote && !shell ? (
+                <RaceModelsButton
+                  currentHarness={harness}
+                  currentModel={model}
+                  hasPrompt={hasValue && !worktreeRemoved}
+                  disabled={disabled || busy}
+                  onStartRace={(targets) => {
+                    const text = (ref.current?.value ?? "").trim();
+                    const draftAttachments = attachmentsRef.current;
+                    if (!text && draftAttachments.length === 0) return;
+                    if (ref.current) {
+                      ref.current.value = "";
+                      ref.current.style.height = "auto";
+                    }
+                    setDraft("");
+                    onDraftChange?.("");
+                    attachmentsRef.current = [];
+                    setAttachments([]);
+                    syncHasValue("", []);
+                    onStartRace(text, targets, draftAttachments);
+                  }}
+                />
+              ) : null}
+              {voiceDictationEnabled ? (
+                <VoicePill
+                  pillRef={voicePillRef}
+                  accentColor="var(--color-accent, #22C55E)"
+                  iconColor="currentColor"
+                  background="color-mix(in srgb, currentColor 10%, var(--color-surface, #18181b))"
+                  size={28}
+                  shape="rounded"
+                  reach={8}
+                  showTime
+                  waveform
+                  slideToCancel
+                  cancelDistance={64}
+                  mode="auto"
+                  holdAfter={300}
+                  reactive="mic"
+                  disabled={disabled || worktreeRemoved}
+                  ariaLabel="Voice dictation"
+                  beforeStart={() => {
+                    try {
+                      if (
+                        localStorage.getItem("monocode.voiceMicPermission") ===
+                        "granted"
+                      ) {
+                        return true;
+                      }
+                    } catch {
+                      // ignore storage errors
+                    }
+                    setMicModalMode("prompt");
+                    return false;
+                  }}
+                  onStart={({ stream }) => voice.start(stream)}
+                  onStop={({ reason }) => {
+                    voice.stop(reason);
+                    if (reason === "mic-denied") {
+                      setMicModalMode("blocked");
+                    }
+                  }}
+                />
+              ) : null}
               <ComposerAction
                 busy={busy}
                 disabled={disabled}
@@ -2459,6 +2671,22 @@ export function Composer({
             </div>
           </div>
         </div>
+        {voice.error ? (
+          <div
+            role="status"
+            className="mx-3 mb-2 flex items-center justify-between gap-2 rounded-lg border border-red-500/25 bg-red-500/10 px-2.5 py-1 text-[11.5px] text-red-400"
+          >
+            <span className="truncate">{voice.error}</span>
+            <button
+              type="button"
+              onClick={voice.clearError}
+              aria-label="Dismiss voice error"
+              className="shrink-0 rounded p-0.5 text-red-400/80 hover:bg-red-500/15 hover:text-red-300"
+            >
+              <X className="size-3" strokeWidth={1.8} />
+            </button>
+          </div>
+        ) : null}
         {workspaceBarOutside ? workspaceBar : null}
         {runnerLive && runnerEnabled && !remote ? (
           <ComposerRunner
@@ -2470,6 +2698,21 @@ export function Composer({
           />
         ) : null}
       </div>
+      {micModalMode ? (
+        <MicPermissionModal
+          mode={micModalMode}
+          onAllow={() => {
+            try {
+              localStorage.setItem("monocode.voiceMicPermission", "granted");
+            } catch {
+              // ignore storage errors
+            }
+            setMicModalMode(null);
+            queueMicrotask(() => voicePillRef.current?.start());
+          }}
+          onDeny={() => setMicModalMode(null)}
+        />
+      ) : null}
     </div>
   );
 }

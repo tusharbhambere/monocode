@@ -15,8 +15,8 @@ function transcriber() {
     try {
       transcription =
         Platform.OS === "ios"
-          ? // eslint-disable-next-line @typescript-eslint/no-require-imports
-            (
+          ? (
+              // eslint-disable-next-line @typescript-eslint/no-require-imports
               require("@react-native-ai/apple") as typeof import("@react-native-ai/apple")
             ).AppleTranscription
           : null;
@@ -31,13 +31,46 @@ function transcriber() {
 export const dictationLocale = () =>
   Intl.DateTimeFormat().resolvedOptions().locale;
 
-/** Whether this phone can transcribe: iOS 26 or later, with the module built in. */
+type WebSpeechCtor = new () => {
+  continuous: boolean;
+  interimResults: boolean;
+  lang: string;
+  onresult: ((event: { results: ArrayLike<{ 0?: { transcript?: string } }> }) => void) | null;
+  onerror: ((event: { error?: string }) => void) | null;
+  start(): void;
+  stop(): void;
+  abort(): void;
+};
+
+function webSpeechConstructor(): WebSpeechCtor | null {
+  if (Platform.OS !== "web" || typeof window === "undefined") return null;
+  const w = window as unknown as {
+    SpeechRecognition?: WebSpeechCtor;
+    webkitSpeechRecognition?: WebSpeechCtor;
+  };
+  return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
+}
+
+/** Whether this device can transcribe: iOS 26+ AppleTranscription or Web SpeechRecognition. */
 export function canDictate() {
+  if (Platform.OS === "web") {
+    return webSpeechConstructor() !== null;
+  }
   try {
     return transcriber()?.isAvailable(dictationLocale()) ?? false;
   } catch {
     return false;
   }
+}
+
+export function createWebSpeechRecognizer() {
+  const Ctor = webSpeechConstructor();
+  if (!Ctor) return null;
+  const rec = new Ctor();
+  rec.continuous = true;
+  rec.interimResults = true;
+  rec.lang = dictationLocale();
+  return rec;
 }
 
 /** Fetches the language's speech assets if they aren't on the phone yet. */

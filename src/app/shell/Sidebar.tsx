@@ -13,6 +13,10 @@ import {
   useProjectLabel,
 } from "../../features/projects/ui/CurrentProjectIcon";
 import { OrchestrationSidebarAgents } from "../../features/orchestration/ui/OrchestrationSidebarAgents";
+import {
+  daemonPulsesForParent,
+  daemonPulsesStore,
+} from "../../features/orchestration/model/daemonPulses";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   Archive,
@@ -4909,15 +4913,24 @@ export const SessionCard = memo(function SessionCard({
     previewCloseTimer.current = window.setTimeout(closePreview, 120);
   };
   useEffect(() => cancelPreviewClose, [cancelPreviewClose]);
+  const daemonPulsesSnap = useSyncExternalStore(
+    daemonPulsesStore.subscribe,
+    daemonPulsesStore.snapshot,
+    daemonPulsesStore.snapshot,
+  );
+  const hasDaemonChildren =
+    daemonPulsesForParent(daemonPulsesSnap.nodes, session.id).length > 0;
   const orchestration = session.orchestration;
+  const hasOrchestrationGroup = !!orchestration || hasDaemonChildren;
   const draft = !!session.draft;
   const orchestrationExpanded =
-    !!orchestration && (isActive || isSelected || busy);
+    hasOrchestrationGroup &&
+    (isActive || isSelected || busy || hasDaemonChildren);
   // An orchestrator or /operator thread opens a rail of work below it.
   const expandable =
     dense &&
     !nested &&
-    ((!!orchestration && !orchestrationExpanded) ||
+    ((hasOrchestrationGroup && !orchestrationExpanded) ||
       (startedCount > 0 && !startedOpen));
   const markHover = expandable ? " group-hover:hidden" : "";
   // Marked on the right like a linked issue or PR, in its mode's colour.
@@ -5459,7 +5472,7 @@ export const SessionCard = memo(function SessionCard({
           {orchestrationExpanded && !dense ? (
             <OrchestrationSidebarAgents
               leadId={session.id}
-              summary={orchestration!}
+              summary={orchestration ?? { status: "active", live: false, tasks: [] }}
             />
           ) : null}
           {dense ? null : (
@@ -5645,7 +5658,7 @@ export const SessionCard = memo(function SessionCard({
       </div>
       {/* Under the row, outside its highlight and its hover actions, like a
           tool step's rail. */}
-      {orchestration && dense ? (
+      {hasOrchestrationGroup && dense ? (
         // Opening under a row already on screen grows in and pushes the
         // list down; one the list loads with is simply there.
         <RevealHeight
@@ -5656,7 +5669,7 @@ export const SessionCard = memo(function SessionCard({
           <div>
             <OrchestrationSidebarAgents
               leadId={session.id}
-              summary={orchestration}
+              summary={orchestration ?? { status: "active", live: false, tasks: [] }}
               variant="tree"
             />
           </div>

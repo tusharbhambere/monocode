@@ -117,6 +117,8 @@ pub fn open_session_window(app: &AppHandle, reveal: bool) -> Result<WebviewWindo
     {
         let _ = window.set_decorations(false);
         let _ = window.set_shadow(true);
+        #[cfg(target_os = "windows")]
+        crate::windows_permissions::install_mic_permission(&window);
     }
 
     if reveal {

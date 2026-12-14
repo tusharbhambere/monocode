@@ -37,6 +37,7 @@ const APP_METHODS: &[&str] = &[
     "session.resumeUsage",
     "session.resumeUsageAtReset",
     "session.answerQuestion",
+    "session.respondApproval",
     "session.keepQuestionOpen",
     "session.cancel",
     "session.rename",
@@ -50,6 +51,13 @@ const APP_METHODS: &[&str] = &[
     "mono.create",
     "mono.file",
     "mono.saveFile",
+    "pulses.list",
+    "pulses.get",
+    "pulses.respond",
+    "pulses.answer",
+    "pulses.steer",
+    "pulses.stop",
+    "preview.snapshot",
 ];
 /// Under the phone's own wait, so it hears why rather than timing out.
 const REPLY_WAIT: Duration = Duration::from_secs(25);
@@ -885,6 +893,12 @@ fn name() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn approval_responses_are_an_app_method() {
+        assert!(APP_METHODS.contains(&"session.respondApproval"));
+        assert!(APP_METHODS.contains(&"session.answerQuestion"));
+    }
 
     fn fixture() -> (
         MobileHost,

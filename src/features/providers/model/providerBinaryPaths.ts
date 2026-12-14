@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { HarnessId } from "../../sessions/model/session";
+import { schedulePreferencesMirror } from "../../settings/model/kvPreferences";
 
 export type ConfigurableBinaryProvider = HarnessId;
 
@@ -63,6 +64,7 @@ export function saveProviderBinaryPath(
     if (value) stored[provider] = value;
     else delete stored[provider];
     localStorage.setItem(STORAGE_KEY, JSON.stringify(stored));
+    schedulePreferencesMirror();
     return true;
   } catch {
     return false;

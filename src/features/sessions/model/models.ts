@@ -1,3 +1,7 @@
+import {
+  getCustomClis,
+  subscribeCustomClis,
+} from "../../providers/model/customClis";
 import type { HarnessId } from "./session";
 import { HARNESSES } from "./session";
 import { loadProjectProviderSettings } from "./projectProviders";
@@ -206,6 +210,21 @@ export const MODELS: AgentModel[] = [
     name: "Adaptive",
     nativeId: "adaptive",
   },
+  { id: "gemini:default", harness: "gemini", name: "Default", nativeId: "" },
+  { id: "copilot:default", harness: "copilot", name: "Default", nativeId: "" },
+  { id: "aider:default", harness: "aider", name: "Default", nativeId: "" },
+  { id: "goose:default", harness: "goose", name: "Default", nativeId: "" },
+  { id: "qwen:default", harness: "qwen", name: "Default", nativeId: "" },
+  { id: "amp:default", harness: "amp", name: "Default", nativeId: "" },
+  { id: "cline:default", harness: "cline", name: "Default", nativeId: "" },
+  { id: "kiro:default", harness: "kiro", name: "Default", nativeId: "" },
+  { id: "roo:default", harness: "roo", name: "Default", nativeId: "" },
+  { id: "crush:default", harness: "crush", name: "Default", nativeId: "" },
+  { id: "vibe:default", harness: "vibe", name: "Default", nativeId: "" },
+  { id: "kimi:default", harness: "kimi", name: "Default", nativeId: "" },
+  { id: "junie:default", harness: "junie", name: "Default", nativeId: "" },
+  { id: "auggie:default", harness: "auggie", name: "Default", nativeId: "" },
+  { id: "qoder:default", harness: "qoder", name: "Default", nativeId: "" },
 ];
 
 export const DEFAULT_MODEL_ID: Record<HarnessId, string> = {
@@ -220,6 +239,22 @@ export const DEFAULT_MODEL_ID: Record<HarnessId, string> = {
   hermes: "hermes:default",
   antigravity: "antigravity:gemini-3.8-flash-high",
   devin: "devin:adaptive",
+  gemini: "gemini:default",
+  copilot: "copilot:default",
+  aider: "aider:default",
+  goose: "goose:default",
+  qwen: "qwen:default",
+  amp: "amp:default",
+  cline: "cline:default",
+  kiro: "kiro:default",
+  roo: "roo:default",
+  crush: "crush:default",
+  vibe: "vibe:default",
+  kimi: "kimi:default",
+  junie: "junie:default",
+  auggie: "auggie:default",
+  qoder: "qoder:default",
+  custom: "custom:default",
 };
 
 const FAVORITES_KEY = "monocode.favoriteModels";
@@ -250,6 +285,22 @@ const HARNESS_ORDER: HarnessId[] = [
   "hermes",
   "antigravity",
   "devin",
+  "gemini",
+  "copilot",
+  "aider",
+  "goose",
+  "qwen",
+  "amp",
+  "cline",
+  "kiro",
+  "roo",
+  "crush",
+  "vibe",
+  "kimi",
+  "junie",
+  "auggie",
+  "qoder",
+  "custom",
 ];
 
 const EMPTY_MODELS: AgentModel[] = [];
@@ -300,7 +351,40 @@ export function resetHarnessModelOverlays() {
   emit();
 }
 
+function customCliModels(): AgentModel[] {
+  const out: AgentModel[] = [];
+  for (const cli of getCustomClis()) {
+    if (!cli.enabled) continue;
+    const provider = { id: cli.id, name: cli.name };
+    if (cli.models.length === 0) {
+      out.push({
+        id: `custom:${cli.id}:default`,
+        harness: "custom",
+        name: "Default",
+        nativeId: "",
+        provider,
+      });
+    } else {
+      for (const model of cli.models) {
+        out.push({
+          id: `custom:${cli.id}:${model}`,
+          harness: "custom",
+          name: model,
+          nativeId: model,
+          provider,
+        });
+      }
+    }
+  }
+  return out;
+}
+
+subscribeCustomClis(() => emit());
+
 export function defaultModelId(harness: HarnessId): string {
+  if (harness === "custom") {
+    return overlayDefaults.custom ?? customCliModels()[0]?.id ?? DEFAULT_MODEL_ID.custom;
+  }
   return overlayDefaults[harness] ?? DEFAULT_MODEL_ID[harness];
 }
 
@@ -312,6 +396,7 @@ let allCache: AgentModel[] | null = null;
 let indexById: Map<string, AgentModel> | null = null;
 
 function baseModelsFor(harness: HarnessId): AgentModel[] {
+  if (harness === "custom") return customCliModels();
   if (!baseByHarness) {
     const grouped: Partial<Record<HarnessId, AgentModel[]>> = {};
     for (const model of MODELS) {
@@ -764,7 +849,11 @@ export function showProviderInModelPicker(
 export function modelPickerTabs(
   available: (id: HarnessId) => boolean,
 ): ModelPickerTab[] {
-  return ["favorites", ...HARNESSES.filter(available)];
+  const tabs: ModelPickerTab[] = ["favorites", ...HARNESSES.filter(available)];
+  if (available("custom") && modelsFor("custom").length > 0) {
+    tabs.push("custom");
+  }
+  return tabs;
 }
 
 export function coerceModelPickerTab(
@@ -973,6 +1062,13 @@ function compatibleSettingValue(
 
 function nativeIdFrom(id: string): string {
   const trimmed = id.trim();
+  if (trimmed.startsWith("custom:")) {
+    const rest = trimmed.slice("custom:".length);
+    const secondColon = rest.indexOf(":");
+    const slug = secondColon >= 0 ? rest.slice(secondColon + 1) : rest;
+    const bracket = slug.indexOf("[");
+    return bracket >= 0 ? slug.slice(0, bracket) : slug;
+  }
   const colon = trimmed.indexOf(":");
   const slug = colon >= 0 ? trimmed.slice(colon + 1) : trimmed;
   const bracket = slug.indexOf("[");

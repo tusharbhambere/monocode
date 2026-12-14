@@ -1,7 +1,7 @@
 import { requireNativeView } from "expo";
 import * as Clipboard from "expo-clipboard";
 import * as Haptics from "expo-haptics";
-import Storage from "expo-sqlite/kv-store";
+import { Storage } from "@/platform/storage";
 import { useIsFocused } from "expo-router";
 import {
   use,

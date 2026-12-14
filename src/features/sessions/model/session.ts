@@ -26,7 +26,23 @@ export type HarnessId =
   | "fx"
   | "hermes"
   | "antigravity"
-  | "devin";
+  | "devin"
+  | "gemini"
+  | "copilot"
+  | "aider"
+  | "goose"
+  | "qwen"
+  | "amp"
+  | "cline"
+  | "kiro"
+  | "roo"
+  | "crush"
+  | "vibe"
+  | "kimi"
+  | "junie"
+  | "auggie"
+  | "qoder"
+  | "custom";
 
 export const HARNESSES: HarnessId[] = [
   "claude",
@@ -40,6 +56,21 @@ export const HARNESSES: HarnessId[] = [
   "hermes",
   "antigravity",
   "devin",
+  "gemini",
+  "copilot",
+  "aider",
+  "goose",
+  "qwen",
+  "amp",
+  "cline",
+  "kiro",
+  "roo",
+  "crush",
+  "vibe",
+  "kimi",
+  "junie",
+  "auggie",
+  "qoder",
 ];
 
 export type BlockRole =
@@ -550,6 +581,22 @@ export const HARNESS_LABEL: Record<HarnessId, string> = {
   hermes: "hermes",
   antigravity: "antigravity",
   devin: "devin",
+  gemini: "gemini",
+  copilot: "copilot",
+  aider: "aider",
+  goose: "goose",
+  qwen: "qwen",
+  amp: "amp",
+  cline: "cline",
+  kiro: "kiro",
+  roo: "roo",
+  crush: "crush",
+  vibe: "vibe",
+  kimi: "kimi",
+  junie: "junie",
+  auggie: "auggie",
+  qoder: "qoder",
+  custom: "custom",
 };
 
 export const HARNESS_TITLE: Record<HarnessId, string> = {
@@ -564,6 +611,22 @@ export const HARNESS_TITLE: Record<HarnessId, string> = {
   hermes: "Hermes Agent",
   antigravity: "Antigravity",
   devin: "Devin",
+  gemini: "Gemini CLI",
+  copilot: "GitHub Copilot",
+  aider: "Aider",
+  goose: "Goose",
+  qwen: "Qwen Code",
+  amp: "Amp",
+  cline: "Cline",
+  kiro: "Kiro",
+  roo: "Roo Code",
+  crush: "Crush",
+  vibe: "Mistral Vibe",
+  kimi: "Kimi CLI",
+  junie: "Junie",
+  auggie: "Auggie",
+  qoder: "Qoder",
+  custom: "Custom CLIs",
 };
 
 /** fx ACP rejects attachment prompt blocks. */

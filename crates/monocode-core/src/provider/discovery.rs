@@ -9,17 +9,23 @@ pub(super) fn matches(kind: Kind, path: &Path) -> bool {
             return false;
         }
         if path.file_stem().is_some_and(|name| name == "agent") {
-            // Inspect only one symlink hop, as in the Tauri resolver. Never
-            // mistake Grok's unrelated `agent` shim for Cursor.
-            return std::fs::read_link(path).ok().is_some_and(|target| {
-                target
-                    .to_string_lossy()
-                    .to_lowercase()
-                    .contains("cursor-agent")
-            });
+            // Inspect only one hop (symlink or Windows `.cmd` shim), as in the
+            // Tauri resolver. Never mistake Grok's unrelated `agent` for Cursor.
+            return process::shim_references(path, "cursor-agent");
         }
     }
-    if !matches!(kind, Kind::Pi | Kind::Omp | Kind::Fx | Kind::Grok) {
+    if !matches!(
+        kind,
+        Kind::Pi | Kind::Omp | Kind::Fx | Kind::Grok | Kind::Antigravity
+    ) {
+        return true;
+    }
+    if kind == Kind::Antigravity
+        && !path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .is_some_and(|s| s.eq_ignore_ascii_case("agy"))
+    {
         return true;
     }
     static CACHE: OnceLock<Mutex<IdentityCache>> = OnceLock::new();
@@ -29,16 +35,38 @@ pub(super) fn matches(kind: Kind, path: &Path) -> bool {
     if cache.lock().unwrap().get(&key) == Some(&modified) {
         return true;
     }
-    let mut command = Command::new(path);
+    if kind == Kind::Pi && pi_binary_matches_marker(path) {
+        cache.lock().unwrap().insert(key, modified);
+        return true;
+    }
+    let probe_args: &[&[&str]] = if matches!(kind, Kind::Pi | Kind::Omp) {
+        &[&["--no-extensions", "--help"], &["--help"]]
+    } else if kind == Kind::Antigravity {
+        &[&["acp", "--help"]]
+    } else {
+        &[&["--help"]]
+    };
+    let valid = probe_args.iter().any(|args| {
+        let text = read_help_output(path, args);
+        help_matches(kind, &text.to_lowercase())
+    });
+    if valid {
+        cache.lock().unwrap().insert(key, modified);
+    }
+    valid
+}
+
+fn read_help_output(path: &Path, args: &[&str]) -> String {
+    let mut command = super::command_for_binary(path);
     command
-        .arg("--help")
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     crate::scm::shell::apply_gui_env(&mut command);
     process::isolate(&mut command);
     let Ok(mut child) = command.spawn() else {
-        return false;
+        return String::new();
     };
     let _registration = process::register(child.id());
     let stdout = child.stdout.take().unwrap();
@@ -48,15 +76,54 @@ pub(super) fn matches(kind: Kind, path: &Path) -> bool {
         let _ = stdout.take(64 * 1024).read_to_string(&mut text);
         let _ = tx.send(text);
     });
-    let text = rx.recv_timeout(Duration::from_secs(3)).unwrap_or_default();
+    let text = rx.recv_timeout(Duration::from_secs(10)).unwrap_or_default();
     process::terminate(&mut child);
     drop(rx);
     let _ = reader.join();
-    let valid = help_matches(kind, &text.to_lowercase());
-    if valid {
-        cache.lock().unwrap().insert(key, modified);
+    text
+}
+
+fn pi_binary_matches_marker(path: &Path) -> bool {
+    let check_file = |candidate: &Path| -> bool {
+        let Ok(mut file) = std::fs::File::open(candidate) else {
+            return false;
+        };
+        let mut buf = vec![0u8; 64 * 1024];
+        let Ok(n) = file.read(&mut buf) else {
+            return false;
+        };
+        let slice = &buf[..n];
+        let has_marker = |text: &str| {
+            text.contains("pi-coding-agent")
+                || text.contains("@earendil-works/pi")
+                || text.contains("@mariozechner/pi-coding-agent")
+                || text.contains("PI_CODING_AGENT")
+        };
+        if has_marker(&String::from_utf8_lossy(slice)) {
+            return true;
+        }
+        if slice.contains(&0) && slice.len() >= 2 {
+            let utf16: Vec<u16> = slice
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| u16::from_le_bytes(*pair))
+                .collect();
+            return has_marker(&String::from_utf16_lossy(&utf16));
+        }
+        false
+    };
+    if check_file(path) {
+        return true;
     }
-    valid
+    #[cfg(windows)]
+    for ext in ["bunx", "cmd", "bat"] {
+        let sibling = path.with_extension(ext);
+        if sibling != path && sibling.is_file() && check_file(&sibling) {
+            return true;
+        }
+    }
+    false
 }
 fn help_matches(kind: Kind, text: &str) -> bool {
     match kind {
@@ -65,6 +132,7 @@ fn help_matches(kind: Kind, text: &str) -> bool {
             text.contains("acp") && (text.contains("fx.sh") || text.contains("coding agent"))
         }
         Kind::Grok => text.contains("agent") && (text.contains("x.ai") || text.contains("grok")),
+        Kind::Antigravity => text.contains("acp") && text.contains("stdio"),
         _ => true,
     }
 }

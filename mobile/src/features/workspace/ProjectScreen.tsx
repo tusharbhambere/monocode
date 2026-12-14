@@ -21,6 +21,7 @@ import Animated, {
 } from "react-native-reanimated";
 import { scheduleOnRN } from "react-native-worklets";
 
+import { showAlert } from "@/ui/alert";
 import { useEmptyBackground } from "@/features/background/useEmptyBackground";
 import { effortLabel } from "@/features/models/modelChoice";
 import {
@@ -30,6 +31,7 @@ import {
 import { useModelCatalog } from "@/features/models/useModelCatalog";
 import { useOpenSessionAfterStarting } from "@/features/settings/newSessions";
 import type { Attachment } from "@/features/sessions/attachments";
+import { ApprovalCard } from "@/features/sessions/ApprovalCard";
 import { Composer } from "@/features/sessions/Composer";
 import { QuestionCard } from "@/features/sessions/QuestionCard";
 import { EmptySession } from "@/features/sessions/EmptySession";
@@ -101,7 +103,7 @@ export function ProjectScreen({
   /** Its title until the session is in the catalog, which may leave it out. */
   title?: string;
 }) {
-  const { startSession, sendMessage, stop } = useWorkspace();
+  const { startSession, sendMessage, stop, respondApproval } = useWorkspace();
   const [openAfterStarting] = useOpenSessionAfterStarting();
   const colors = useColors();
   const drawer = useDrawerActions();
@@ -121,6 +123,25 @@ export function ProjectScreen({
   // before, would hold the slide back.
   const pushStarted = usePushStarted(!!sessionId);
   const conversation = useConversation(sessionId ?? null, pushStarted);
+  // The tool call the open session waits on, answered from the card over the
+  // composer; the poll clears it once the desktop has the answer.
+  const approval = sessionId ? session?.approval : undefined;
+  const [approvalBusy, setApprovalBusy] = useState(false);
+  // Kept answered until the poll clears it, so a second tap cannot race the
+  // desktop's request and surface "already answered" for a decision it took.
+  const [answeredApproval, setAnsweredApproval] = useState<string | null>(null);
+  const answerApproval = async (decision: "allow" | "deny") => {
+    if (!sessionId || !approval || approvalBusy) return;
+    setApprovalBusy(true);
+    try {
+      await respondApproval(sessionId, approval.requestId, decision);
+      setAnsweredApproval(`${sessionId}:${approval.requestId}`);
+    } catch (reason) {
+      showAlert("Approval not sent", reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setApprovalBusy(false);
+    }
+  };
 
   // Where a new session works, shared by the header and expanded composer.
   const [workspace, setWorkspace] = useState<Workspace>({ mode: "current" });
@@ -357,6 +378,17 @@ export function ProjectScreen({
       dockStyle={sessionId ? undefined : pages.slide}
       composer={
         <>
+          {sessionId && approval ? (
+            <ApprovalCard
+              title={approval.title}
+              busy={
+                approvalBusy ||
+                answeredApproval === `${sessionId}:${approval.requestId}`
+              }
+              onAllow={() => void answerApproval("allow")}
+              onDeny={() => void answerApproval("deny")}
+            />
+          ) : null}
           {sessionId && conversation.question ? (
             <QuestionCard conversationId={sessionId} prompt={conversation.question} />
           ) : null}
@@ -419,7 +451,7 @@ export function ProjectScreen({
         options={
           sessionId
             ? // A session's title is on the left, beside the back button.
-              Platform.OS === "android"
+              Platform.OS !== "ios"
               ? {
                   ...androidBackHeader(sessionTitle),
                   headerTitleAlign: "left",
@@ -428,7 +460,7 @@ export function ProjectScreen({
               : { headerTitle: "", headerBackVisible: !sheet }
             : {
                 headerTitle: () => <ProjectSwitch pages={pages} />,
-                ...(Platform.OS === "android"
+                ...(Platform.OS !== "ios"
                   ? {
                       headerTitleAlign: "center" as const,
                       headerLeft: () => headerSurface(menuButton),
@@ -440,20 +472,20 @@ export function ProjectScreen({
         }
       />
       {sessionId ? (
-        Platform.OS === "android" ? null : (
+        Platform.OS !== "ios" ? null : (
           sessionTitle
         )
-      ) : Platform.OS === "android" ? null : (
+      ) : Platform.OS !== "ios" ? null : (
         <Stack.Toolbar placement="left">
           {/* The drawer's menu button in the bar's glass. */}
           <Stack.Toolbar.View>{menuButton}</Stack.Toolbar.View>
         </Stack.Toolbar>
       )}
       {sessionId ? (
-        Platform.OS === "android" ? null : (
+        Platform.OS !== "ios" ? null : (
           sessionToolbar
         )
-      ) : Platform.OS === "android" ? null : (
+      ) : Platform.OS !== "ios" ? null : (
         <Stack.Toolbar placement="right">
           {/* The app's own cog in the bar's glass, as the mascot on the left. */}
           <Stack.Toolbar.View>{settingsButton}</Stack.Toolbar.View>
@@ -598,7 +630,7 @@ function ProjectHeaderButton({ label, onPress, children }: {
   onPress: () => void;
   children: ReactNode;
 }) {
-  if (Platform.OS === "android")
+  if (Platform.OS !== "ios")
     return (
       <LiquidView
         accessibilityLabel={label}

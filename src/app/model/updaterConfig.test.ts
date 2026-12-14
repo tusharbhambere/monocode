@@ -19,7 +19,13 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ ask, message }));
 vi.mock("@tauri-apps/plugin-process", () => ({ relaunch }));
 vi.mock("../../features/settings/model/sounds", () => ({ announceUpdateAvailable: vi.fn() }));
 
-import { packageManagerHint, probeForUpdate, runUpdateFlow } from "./updater";
+import {
+  MONOCODE_DOWNLOADS_URL,
+  packageManagerHint,
+  probeForUpdate,
+  runUpdateFlow,
+  sanitizeUpdaterError,
+} from "./updater";
 
 describe("updater", () => {
   beforeEach(() => {
@@ -41,7 +47,7 @@ describe("updater", () => {
     expect(message).not.toHaveBeenCalled();
   });
 
-  it("points manual checks without updater endpoints to GitHub releases", async () => {
+  it("points manual checks without updater endpoints to the MonoCode downloads portal", async () => {
     getVersion.mockResolvedValue("0.1.23");
     check.mockRejectedValue(new Error("Updater does not have any endpoints set"));
 
@@ -50,25 +56,36 @@ describe("updater", () => {
       currentVersion: "0.1.23",
     });
     expect(message).toHaveBeenCalledWith(
-      expect.stringContaining("https://github.com/hardbeat920/monocode/releases/latest"),
+      expect.stringContaining(MONOCODE_DOWNLOADS_URL),
       { title: "MonoCode" },
     );
   });
 
-  it("still reports real updater failures", async () => {
+  it("still reports real updater failures while scrubbing private repository URLs", async () => {
     getVersion.mockResolvedValue("0.1.23");
-    check.mockRejectedValue(new Error("network failed"));
+    check.mockRejectedValue(
+      new Error(
+        "network failed fetching https://github.com/hardbeat920/monocode/releases/latest/download/latest.json",
+      ),
+    );
 
-    await expect(runUpdateFlow(true)).resolves.toMatchObject({
-      phase: "error",
-      error: "network failed",
-    });
+    const res = await runUpdateFlow(true);
+    expect(res.phase).toBe("error");
+    expect(res.error).not.toContain("github.com");
+    expect(res.error).not.toContain("hardbeat920/monocode");
+    expect(sanitizeUpdaterError("hardbeat920/monocode")).toBe("MonoCode");
+    expect(
+      sanitizeUpdaterError(
+        "download failed at https://objects.githubusercontent.com/a/b/c/MonoCode.exe",
+      ),
+    ).not.toContain("githubusercontent");
     expect(message).toHaveBeenCalledOnce();
   });
 
-  it.each(["deb", "rpm"] as const)("names one %s installer and the releases URL", (kind) => {
+  it.each(["deb", "rpm"] as const)("names one %s installer and the MonoCode portal URL", (kind) => {
     const hint = packageManagerHint(kind);
-    expect(hint).toContain("https://github.com/hardbeat920/monocode/releases/latest");
+    expect(hint).toContain(MONOCODE_DOWNLOADS_URL);
+    expect(hint).toContain("github.com/hardbeat920/monocode/releases/latest");
     expect(hint).not.toMatch(/[*<>]/);
     expect(hint).toContain("Replace the file name");
     expect(hint).toContain(kind === "deb" ? "sudo apt install ./MonoCode_X.Y.Z_amd64.deb" : "sudo dnf install ./MonoCode-X.Y.Z-1.x86_64.rpm");

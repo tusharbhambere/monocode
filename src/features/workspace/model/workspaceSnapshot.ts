@@ -8,6 +8,8 @@ import {
   isTerminalTab,
   leafIds,
   newTab,
+  type AppPreviewDevice,
+  type AppPreviewSource,
   type CommitTabSource,
   type EditorPane,
   type FilePaneTab,
@@ -568,10 +570,13 @@ function sanitizeFile(raw: unknown): FilePaneTab | null {
   const sessionChanges = sanitizeSessionChanges(value.sessionChanges);
   const hasRemoteFile = "remoteFile" in value;
   const remoteFile = sanitizeRemoteFile(value.remoteFile);
+  const hasAppPreview = "appPreview" in value;
+  const appPreview = sanitizeAppPreview(value.appPreview);
   if (hasReleaseNotes && !releaseNotes) return null;
   if (hasCommit && !commit) return null;
   if (hasSessionChanges && !sessionChanges) return null;
   if (hasRemoteFile && !remoteFile) return null;
+  if (hasAppPreview && !appPreview) return null;
   const remoteOwner =
     remoteFile && typeof value.projectCwd === "string"
       ? parseRemotePath(value.projectCwd)
@@ -617,6 +622,19 @@ function sanitizeFile(raw: unknown): FilePaneTab | null {
   ) {
     return null;
   }
+  if (
+    appPreview &&
+    (value.plan != null ||
+      releaseNotes != null ||
+      commit != null ||
+      sessionChanges != null ||
+      remoteFile != null ||
+      value.review === true ||
+      value.changes === true ||
+      value.terminal === true)
+  ) {
+    return null;
+  }
   return {
     id: value.id,
     path: remoteOwner ? remotePath(remoteOwner.environmentId, value.path) : value.path,
@@ -625,6 +643,7 @@ function sanitizeFile(raw: unknown): FilePaneTab | null {
       ? { projectCwd: value.projectCwd }
       : {}),
     ...(plan ? { plan } : {}),
+    ...(appPreview ? { appPreview } : {}),
     ...(releaseNotes ? { releaseNotes } : {}),
     ...(commit ? { commit } : {}),
     ...(sessionChanges ? { sessionChanges, review: true } : {}),
@@ -687,6 +706,37 @@ function sanitizeReleaseNotes(raw: unknown): ReleaseNotesTabSource | undefined {
   const version = (raw as Record<string, unknown>).version;
   if (typeof version !== "string" || !version.trim()) return undefined;
   return { version: version.trim() };
+}
+
+function isPreviewDevice(raw: unknown): raw is AppPreviewDevice {
+  return raw === "desktop" || raw === "tablet" || raw === "mobile";
+}
+
+function sanitizeAppPreview(raw: unknown): AppPreviewSource | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const value = raw as Record<string, unknown>;
+  if (typeof value.id !== "string" || !value.id.trim()) return undefined;
+  if (typeof value.url !== "string" || !value.url.trim()) return undefined;
+  let parsed: URL;
+  try {
+    parsed = new URL(value.url.trim());
+  } catch {
+    return undefined;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return undefined;
+  }
+  return {
+    id: value.id.trim(),
+    url: parsed.toString(),
+    ...(typeof value.title === "string" && value.title.trim()
+      ? { title: value.title.trim() }
+      : {}),
+    ...(typeof value.worktreeCwd === "string" && value.worktreeCwd.trim()
+      ? { worktreeCwd: value.worktreeCwd.trim() }
+      : {}),
+    ...(isPreviewDevice(value.device) ? { device: value.device } : {}),
+  };
 }
 
 function sanitizeProjectTerminal(raw: unknown): ProjectTerminalDock | null {

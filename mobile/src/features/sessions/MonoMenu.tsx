@@ -23,7 +23,7 @@ export function MonoMenu({
   onDelete: () => void;
 }) {
   // The SwiftUI menu has no Android view, so Android lists the actions in a sheet.
-  if (Platform.OS === "android") return (
+  if (Platform.OS !== "ios") return (
     <ChoiceMenu label="More" actions={[
       { label: "View details", icon: "info", onPress: onDetails },
       { label: "Reset conversation", icon: "refresh", onPress: onReset },

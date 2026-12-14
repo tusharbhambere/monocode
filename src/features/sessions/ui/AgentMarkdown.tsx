@@ -175,6 +175,7 @@ const FileOpenContext = createContext<{
    * from. Unset in chat, where images keep their own rules.
    */
   documentImages?: { documentPath: string; root: string };
+  disableFileChips?: boolean;
 }>({});
 
 const RemoteMediaContext = createContext(false);
@@ -353,11 +354,13 @@ function MarkdownCode({
   const block = Object.prototype.hasOwnProperty.call(props, "data-block");
   if (!block) {
     const text = textContent(children);
-    const fileName = inlineFileName(text);
-    const { cwd, onOpenFile, onFileContextMenu } = useContext(FileOpenContext);
-    const file = fileName
-      ? resolveWorkspaceFileReference(text, cwd)
-      : undefined;
+    const { cwd, onOpenFile, onFileContextMenu, disableFileChips } =
+      useContext(FileOpenContext);
+    const fileName = disableFileChips ? undefined : inlineFileName(text);
+    const file =
+      fileName && !disableFileChips
+        ? resolveWorkspaceFileReference(text, cwd)
+        : undefined;
     const open =
       file && onOpenFile
         ? () => onOpenFile(file.path, file.navigation)
@@ -366,7 +369,9 @@ function MarkdownCode({
       <code
         {...props}
         dir="ltr"
-        className={`inline-flex items-center gap-1 rounded-md bg-content/8 px-1.5 min-h-6 max-w-full [overflow-wrap:anywhere] align-baseline font-mono text-[0.8em] text-content ${
+        className={`inline-flex items-center gap-1 rounded-md bg-content/8 px-1.5 ${
+          disableFileChips ? "py-0.5 text-[0.84em]" : "min-h-6 text-[0.8em]"
+        } max-w-full [overflow-wrap:anywhere] align-baseline font-mono text-content ${
           open ? "cursor-pointer hover:text-sky-300 hover:underline" : ""
         } ${className ?? ""}`}
         role={open ? "link" : undefined}
@@ -637,6 +642,7 @@ export const AgentMarkdown = memo(function AgentMarkdown({
   localMedia,
   hardBreaks,
   documentPath,
+  disableFileChips,
 }: {
   text: string;
   measurement?: StreamMeasurement;
@@ -656,6 +662,8 @@ export const AgentMarkdown = memo(function AgentMarkdown({
    * project, `cwd`.
    */
   documentPath?: string;
+  /** Render inline code without workspace file icons or interactive file links. */
+  disableFileChips?: boolean;
 }) {
   const [fileMenu, setFileMenu] = useState<FileLinkMenu | null>(null);
   const [fileActionError, setFileActionError] = useState<string | null>(null);
@@ -674,8 +682,9 @@ export const AgentMarkdown = memo(function AgentMarkdown({
       onFileContextMenu,
       documentImages:
         documentPath && cwd ? { documentPath, root: cwd } : undefined,
+      disableFileChips: !!disableFileChips,
     }),
-    [cwd, onOpenFile, onFileContextMenu, documentPath],
+    [cwd, onOpenFile, onFileContextMenu, documentPath, disableFileChips],
   );
   const remarkPlugins = useMemo<PluggableList>(
     () => [

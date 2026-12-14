@@ -21,9 +21,15 @@ fn handle_click(app: &AppHandle, identifier: &str) {
     use tauri::Emitter;
     if let Some(reminder) = identifier.strip_prefix(crate::reminders::NOTIFICATION_PREFIX) {
         crate::reminders::open_from_notification(app, reminder);
-    } else {
-        let _ = app.emit(CLICK_EVENT, identifier);
+        return;
     }
+    let any_visible = crate::window::workspace_windows(app)
+        .iter()
+        .any(|window| window.is_visible().unwrap_or(false));
+    if !any_visible {
+        let _ = crate::window::show_hidden_or_open_new(app);
+    }
+    let _ = app.emit(CLICK_EVENT, identifier);
 }
 
 #[cfg(target_os = "macos")]

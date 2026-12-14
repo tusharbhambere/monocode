@@ -2,6 +2,7 @@ import {
   lazy,
   Suspense,
   useCallback,
+  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -10,6 +11,11 @@ import {
 import { isImeComposition } from "../../../shared/lib/keyboard";
 import { ArrowUp, Plus, SmilePlus } from "../../../shared/ui/icons";
 import { AttachmentChip } from "../../sessions/ui/AttachmentChip";
+import { ElementContextPill } from "../../sessions/ui/ElementContextPill";
+import {
+  formatElementPromptBlock,
+  type UiElementContext,
+} from "../../preview/model/elementContext";
 import type { Attachment } from "../../sessions/model/session";
 import {
   attachmentsFromFiles,
@@ -26,6 +32,7 @@ import { useFileDrop } from "../../sessions/hooks/useFileDrop";
 import { resizeComposer } from "../../sessions/model/composerResize";
 import { useComposerAutocorrect } from "../../settings/model/displayPrefs";
 import {
+  ADD_ELEMENT_TO_CHAT_EVENT,
   consumeQuoteRequest,
   type QuoteRequest,
 } from "../../sessions/model/quoteDraft";
@@ -94,6 +101,9 @@ export function MonoComposer({
 }: Props) {
   const [text, setText] = useState(() => getComposerDraft(sessionId) ?? "");
   const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [elementContexts, setElementContexts] = useState<UiElementContext[]>([]);
+  const elementContextsRef = useRef<UiElementContext[]>([]);
+  elementContextsRef.current = elementContexts;
   const autocorrect = useComposerAutocorrect();
   const textRef = useRef(text);
   const attachmentsRef = useRef(attachments);
@@ -112,11 +122,15 @@ export function MonoComposer({
     enabled &&
     !submitting &&
     pendingReads === 0 &&
-    (text.trim().length > 0 || attachments.length > 0);
+    (text.trim().length > 0 ||
+      attachments.length > 0 ||
+      elementContexts.length > 0);
   const inline = !controls;
   // Attachments sit above the field like a second line of text, so an inline
   // field moves above the buttons for them too.
-  const stacked = inline && (multiline || attachments.length > 0);
+  const stacked =
+    inline &&
+    (multiline || attachments.length > 0 || elementContexts.length > 0);
 
   useLayoutEffect(() => {
     const el = field.current;
@@ -209,12 +223,27 @@ export function MonoComposer({
     },
     [],
   );
-  const add = (incoming: Attachment[]) => {
+  const add = useCallback((incoming: Attachment[]) => {
     if (incoming.length === 0) return;
     const next = mergeAttachments(attachmentsRef.current, incoming);
     attachmentsRef.current = next;
     setAttachments(next);
-  };
+  }, []);
+  useEffect(() => {
+    if (!enabled) return;
+    const onElement = (event: Event) => {
+      const custom = event as CustomEvent<UiElementContext>;
+      if (!custom.detail || custom.defaultPrevented) return;
+      custom.preventDefault();
+      const next = [...elementContextsRef.current.slice(-7), custom.detail];
+      elementContextsRef.current = next;
+      setElementContexts(next);
+      if (custom.detail.screenshot) add([custom.detail.screenshot]);
+      field.current?.focus();
+    };
+    window.addEventListener(ADD_ELEMENT_TO_CHAT_EVENT, onElement);
+    return () => window.removeEventListener(ADD_ELEMENT_TO_CHAT_EVENT, onElement);
+  }, [add, enabled]);
   const readAttachments = useCallback(
     (read: () => Promise<Attachment[]>, dropped = false) => {
       if (submittingRef.current) return;
@@ -271,7 +300,16 @@ export function MonoComposer({
     const message = textRef.current.trim();
     const draft = textRef.current;
     const files = attachmentsRef.current;
-    if (!message && !files.length) return;
+    const pickedElements = elementContextsRef.current;
+    if (!message && !files.length && !pickedElements.length) return;
+    const elementPrefix = pickedElements
+      .map(formatElementPromptBlock)
+      .join("\n\n");
+    const submitMessage = elementPrefix
+      ? message
+        ? `${elementPrefix}\n\n${message}`
+        : elementPrefix
+      : message;
     const generation = readGeneration.current;
     const clear = (accepted: boolean | void) => {
       if (accepted === false) return;
@@ -283,9 +321,11 @@ export function MonoComposer({
       update("");
       attachmentsRef.current = [];
       setAttachments([]);
+      elementContextsRef.current = [];
+      setElementContexts([]);
       setDropError(null);
     };
-    const result = onSubmit(message, files);
+    const result = onSubmit(submitMessage, files);
     if (result instanceof Promise) {
       submittingRef.current = true;
       setSubmitting(true);
@@ -388,8 +428,21 @@ export function MonoComposer({
             {dropError}
           </p>
         ) : null}
-        {attachments.length > 0 ? (
+        {attachments.length > 0 || elementContexts.length > 0 ? (
           <div className="flex flex-wrap gap-1.5 px-2.5 pt-2">
+            {elementContexts.map((element) => (
+              <ElementContextPill
+                key={element.id}
+                element={element}
+                onRemove={() => {
+                  const next = elementContextsRef.current.filter(
+                    (item) => item.id !== element.id,
+                  );
+                  elementContextsRef.current = next;
+                  setElementContexts(next);
+                }}
+              />
+            ))}
             {attachments.map((file) => (
               <AttachmentChip
                 key={file.id}

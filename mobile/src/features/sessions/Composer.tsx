@@ -3,7 +3,8 @@ import { Button, Host, HStack, Menu, Spacer } from "@expo/ui/swift-ui";
 import { useNavigation } from "expo-router";
 import { accessibilityLabel, contentShape, frame, shapes } from "@expo/ui/swift-ui/modifiers";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Alert, Platform, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { Platform, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { showAlert } from "@/ui/alert";
 import Animated, {
   Easing,
   FadeIn,
@@ -257,7 +258,13 @@ export function Composer({
 
   const dictate = () => {
     if (!canDictate()) {
-      Alert.alert("Dictation unavailable", "Dictation needs iOS 26 or later.");
+      const message =
+        Platform.OS === "ios"
+          ? "Dictation needs iOS 26 or later."
+          : Platform.OS === "web"
+            ? "Speech recognition is not supported in this browser."
+            : "Dictation is not available on this device.";
+      showAlert("Dictation unavailable", message);
       return;
     }
     // The keyboard makes way; a draft keeps the card open above the recording.
@@ -276,7 +283,7 @@ export function Composer({
 
   const attach = async (pick: (room: number) => Promise<Attachment[]>) => {
     const limit = () =>
-      Alert.alert("Attachment limit", `A message can carry up to ${MAX_ATTACHMENTS} files.`);
+      showAlert("Attachment limit", `A message can carry up to ${MAX_ATTACHMENTS} files.`);
     const room = MAX_ATTACHMENTS - held.current.length;
     if (room <= 0) return limit();
     try {
@@ -291,7 +298,7 @@ export function Composer({
       // Ready to say what they're for.
       input.current?.focus();
     } catch (reason) {
-      Alert.alert("Could not attach", reason instanceof Error ? reason.message : String(reason));
+      showAlert("Could not attach", reason instanceof Error ? reason.message : String(reason));
     }
   };
 
@@ -323,7 +330,7 @@ export function Composer({
         return restored.kept;
       });
       const why = reason instanceof Error ? reason.message : String(reason);
-      Alert.alert(
+      showAlert(
         "Message not sent",
         dropped.length
           ? `${why}\n\nA message can carry up to ${MAX_ATTACHMENTS} files within its size limit, so ` +
@@ -512,7 +519,7 @@ export function Composer({
             disabled={offline}
           />
         ) : busy && onStop ? (
-          <RoundButton label="Stop" onPress={() => { void onStop().catch(reason => Alert.alert("Could not stop", String(reason))); }} primary disabled={offline}>
+          <RoundButton label="Stop" onPress={() => { void onStop().catch(reason => showAlert("Could not stop", String(reason))); }} primary disabled={offline}>
             <View style={styles.stop} />
           </RoundButton>
         ) : (
@@ -555,7 +562,7 @@ function AddMenu({
 }) {
   const styles = useStyles();
   const colors = useColors();
-  if (Platform.OS === "android") return (
+  if (Platform.OS !== "ios") return (
     <ChoiceMenu label="Add photos or files" actions={[
       ...(onPaste ? [{ label: "Paste Image", icon: "copy" as const, onPress: onPaste }] : []),
       { label: "Photo Library", icon: "image", onPress: onPhotos },

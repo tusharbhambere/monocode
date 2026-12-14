@@ -3843,6 +3843,7 @@ dependencies = [
  "pulldown-cmark",
  "quinn",
  "rcgen",
+ "ring",
  "rustls",
  "serde",
  "serde_json",

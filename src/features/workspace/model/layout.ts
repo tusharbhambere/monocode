@@ -51,6 +51,16 @@ export type AgentTabSource = {
   harness: HarnessId;
 };
 
+export type AppPreviewDevice = "desktop" | "tablet" | "mobile";
+
+export type AppPreviewSource = {
+  id: string;
+  url: string;
+  title?: string;
+  worktreeCwd?: string;
+  device?: AppPreviewDevice;
+};
+
 export type SessionChangesSource = {
   sessionId: string;
 };
@@ -77,6 +87,8 @@ export type FilePaneTab = {
   terminal?: boolean;
   /** Foreground command when it isn't the shell. Live only — not persisted. */
   foreground?: string;
+  /** Live embedded web app preview. */
+  appPreview?: AppPreviewSource;
   /** Temporary tab: the next preview open in its pane replaces it. */
   preview?: boolean;
 };
@@ -210,6 +222,33 @@ export function newPlanTab(
     path: `plan:${blockId}`,
     cwd,
     plan: { sessionId, blockId, title },
+  };
+}
+
+export function newAppPreviewTab(
+  url: string,
+  cwd: string,
+  options?: {
+    id?: string;
+    title?: string;
+    worktreeCwd?: string;
+    projectCwd?: string;
+    device?: AppPreviewDevice;
+  },
+): FilePaneTab {
+  const id = options?.id?.trim() || crypto.randomUUID();
+  return {
+    id: crypto.randomUUID(),
+    path: `preview:${id}`,
+    cwd,
+    ...(options?.projectCwd ? { projectCwd: options.projectCwd } : {}),
+    appPreview: {
+      id,
+      url,
+      ...(options?.title?.trim() ? { title: options.title.trim() } : {}),
+      ...(options?.worktreeCwd ? { worktreeCwd: options.worktreeCwd } : {}),
+      ...(options?.device ? { device: options.device } : {}),
+    },
   };
 }
 
@@ -430,12 +469,19 @@ export function isAgentTab(
   return !!file.agent;
 }
 
+export function isAppPreviewTab(
+  file: FilePaneTab,
+): file is FilePaneTab & { appPreview: AppPreviewSource } {
+  return !!file.appPreview;
+}
+
 export function isVirtualDocumentTab(file: FilePaneTab): boolean {
   return (
     isPlanTab(file) ||
     isReleaseNotesTab(file) ||
     isCommitTab(file) ||
-    isAgentTab(file)
+    isAgentTab(file) ||
+    isAppPreviewTab(file)
   );
 }
 
@@ -514,6 +560,7 @@ export function isSessionChangesTab(
 export function editorTabKey(file: FilePaneTab): string {
   if (file.terminal) return `terminal:${file.id}`;
   if (file.agent) return `agent:${file.agent.sessionId}`;
+  if (file.appPreview) return `preview:${file.appPreview.id}`;
   if (file.plan) return `plan:${file.plan.blockId}`;
   if (file.releaseNotes) return `release-notes:${file.releaseNotes.version}`;
   if (file.commit) return `commit:${file.cwd}:${file.commit.sha}`;
@@ -544,6 +591,7 @@ export function isPreviewableTab(file: FilePaneTab): boolean {
     !file.terminal &&
     !file.agent &&
     !file.plan &&
+    !file.appPreview &&
     !file.releaseNotes &&
     !file.changes
   );

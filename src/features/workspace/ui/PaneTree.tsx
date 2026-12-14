@@ -10,6 +10,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { setGrabbing, suppressTextSelection } from "../../../shared/lib/drag";
+import { beginNativeOverlayOcclusion } from "../../../shared/hooks/useNativeOverlayOcclusion";
 import { beginLayoutTransition } from "../../../shared/lib/layoutTransition";
 import {
   paneDropFromPoint,
@@ -163,6 +164,12 @@ type Shared = {
     target: ModelTarget,
     turn: Block[],
   ) => void;
+  onStartRace?: (
+    sessionId: string,
+    prompt: string,
+    targets: { harness: HarnessId; model: string; modelSettings?: Record<string, string> }[],
+    attachments?: Attachment[],
+  ) => void;
   onHandoff?: (sessionId: string, target: ModelTarget, turn: Block[]) => void;
   onBtwSubmit?: (
     sessionId: string,
@@ -191,6 +198,7 @@ type Shared = {
   ) => void;
   onNewTerminal: (sessionId: string) => void;
   onTerminalMetaChange?: (fileId: string, patch: TerminalMetaPatch) => void;
+  onUpdateAppPreviewUrl?: (previewId: string, url: string) => void;
   transcriptPool?: TranscriptPool;
 };
 
@@ -268,6 +276,7 @@ function PaneTreeComponent({
   onUpdatePlan,
   onBuildPlan,
   onSecondOpinion,
+  onStartRace,
   onBtwSubmit,
   onBtwRetry,
   onBtwDelete,
@@ -278,6 +287,7 @@ function PaneTreeComponent({
   onDetachPane,
   onNewTerminal,
   onTerminalMetaChange,
+  onUpdateAppPreviewUrl,
   transcriptPool,
 }: Props) {
   const treeRef = useRef<HTMLDivElement>(null);
@@ -609,6 +619,7 @@ function PaneTreeComponent({
       const startX = event.clientX;
       const startY = event.clientY;
       let active = false;
+      let releaseOcclusion: (() => void) | null = null;
 
       let lastX = startX;
       let lastY = startY;
@@ -627,6 +638,7 @@ function PaneTreeComponent({
           }
           active = true;
           setGrabbing(true);
+          releaseOcclusion = beginNativeOverlayOcclusion();
           onFocusRef.current(fromId);
           setPaneDrag({ fromId, overId: null, edge: "left" });
         }
@@ -662,6 +674,8 @@ function PaneTreeComponent({
         window.removeEventListener("keydown", onKey);
         restoreSelection();
         setGrabbing(false);
+        releaseOcclusion?.();
+        releaseOcclusion = null;
         setPaneDrag(null);
         setExternalTitleTabDrop(null);
         try {
@@ -770,6 +784,7 @@ function PaneTreeComponent({
                   editorNavigation={editorNavigation}
                   onPaneDragStart={onPaneDragStart}
                   onTerminalMetaChange={onTerminalMetaChange}
+                  onUpdateAppPreviewUrl={onUpdateAppPreviewUrl}
                 />
               ) : session ? (
                 <SessionPane
@@ -834,6 +849,7 @@ function PaneTreeComponent({
                   onOpenPlan={onOpenPlan}
                   onBuildPlan={onBuildPlan}
                   onSecondOpinion={onSecondOpinion}
+                  onStartRace={onStartRace}
                   onHandoff={onHandoff}
                   onBtwSubmit={onBtwSubmit}
                   onBtwRetry={onBtwRetry}
@@ -1057,6 +1073,7 @@ function Sash({
           handle.setPointerCapture(e.pointerId);
           const rect = parent.getBoundingClientRect();
           const restoreSelection = suppressTextSelection();
+          const releaseOcclusion = beginNativeOverlayOcclusion();
           const previousCursor = document.body.style.cursor;
           document.body.style.cursor = row ? "col-resize" : "row-resize";
           const origin = row
@@ -1091,6 +1108,7 @@ function Sash({
             handle.removeEventListener("pointercancel", cancel);
             window.removeEventListener("keydown", keydown);
             restoreSelection();
+            releaseOcclusion();
             document.body.style.cursor = previousCursor;
             if (!moved) return;
             if (commit) onCommit(nextBoundary);
