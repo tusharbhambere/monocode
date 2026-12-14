@@ -1,6 +1,7 @@
 //! Native provider transports, ported from Monocode's TS adapters.
 //! Blocking work belongs to a worker; never call `run` from a render/input handler.
 use crate::agent::{AccessMode, Approval, Control, Decision, Settings, TurnMetrics};
+use crate::process::command_for_binary;
 use crate::tool::{ToolCall, ToolState};
 use crate::{process, transcript::snapshot_remainder};
 use serde_json::{json, Value};
@@ -189,6 +190,18 @@ pub fn resolve_auto(kind: Kind) -> Option<PathBuf> {
         #[cfg(windows)]
         candidates.push(home.join("AppData/Roaming/npm").join(kind.binary_name()));
     }
+    #[cfg(windows)]
+    if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+        match kind {
+            Kind::Antigravity => candidates.push(local_app_data.join("agy/bin/agy")),
+            Kind::Devin => candidates.push(local_app_data.join("devin/cli/bin/devin")),
+            Kind::Hermes => {
+                candidates.push(local_app_data.join("hermes/bin/hermes"));
+                candidates.push(local_app_data.join("hermes/hermes-agent/venv/Scripts/hermes"));
+            }
+            _ => {}
+        }
+    }
     for dir in [
         "/opt/homebrew/bin",
         "/usr/local/bin",
@@ -229,7 +242,20 @@ fn executable(path: &Path) -> bool {
         use std::os::unix::fs::PermissionsExt;
         meta.is_file() && meta.permissions().mode() & 0o111 != 0
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        meta.is_file()
+            && path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|ext| {
+                    matches!(
+                        ext.to_ascii_lowercase().as_str(),
+                        "exe" | "cmd" | "bat" | "com"
+                    )
+                })
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         meta.is_file()
     }
@@ -509,7 +535,7 @@ impl Protocol {
                         }
                         let (policy, sandbox, sandbox_policy, reviewer) = self.codex_access();
                         let mut params = json!({"cwd":self.request.cwd,"approvalPolicy":policy,"sandbox":sandbox,"sandboxPolicy":sandbox_policy,"approvalsReviewer":reviewer,
-                            "developerInstructions":format!("You are the coding agent in Monocode. Use the available tools to inspect and work in the supplied cwd. Do not ask the user to paste files or git output you can inspect yourself. Respect the selected access policy and request approval when required. {}", if self.request.settings.plan { "This is a planning turn: inspect and propose a plan without changing files." } else { "" })});
+                            "developerInstructions":format!("You are the coding agent in MonoCode. Use the available tools to inspect and work in the supplied cwd. Do not ask the user to paste files or git output you can inspect yourself. Respect the selected access policy and request approval when required. {}", if self.request.settings.plan { "This is a planning turn: inspect and propose a plan without changing files." } else { "" })});
                         if let Some(instructions) = crate::visual_bridge::instructions(
                             &self.request.settings.environment,
                             false,
@@ -1407,7 +1433,7 @@ fn run_operation(
             );
         }
     }
-    let mut command = Command::new(&request.binary);
+    let mut command = command_for_binary(&request.binary);
     crate::scm::shell::apply_gui_env(&mut command);
     command.envs(&request.settings.environment);
     request.settings.account.apply(request.kind, &mut command)?;
@@ -1928,7 +1954,7 @@ mod tests {
             .find(|message| message["method"] == "thread/start")
             .unwrap();
         let instructions = started["params"]["developerInstructions"].as_str().unwrap();
-        assert!(instructions.starts_with("You are the coding agent in Monocode."));
+        assert!(instructions.starts_with("You are the coding agent in MonoCode."));
         assert!(instructions.contains("## Be quick"));
         assert!(instructions.contains("- /repo"));
     }

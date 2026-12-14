@@ -184,6 +184,22 @@ describe("file picker command mode", () => {
       expect(callbacks.onOpenFile).not.toHaveBeenCalled();
     },
   );
+
+  it("runs Open App Preview when filtered and selected", () => {
+    const callbacks = renderPicker("> preview");
+    const dialog = document.querySelector<HTMLElement>("[data-file-picker]")!;
+    const selected = dialog.querySelector<HTMLButtonElement>(
+      '[role="option"][aria-selected="true"]',
+    )!;
+
+    act(() => selected.click());
+
+    expect(callbacks.onRunAction).toHaveBeenCalledExactlyOnceWith(
+      "open-preview",
+    );
+    expect(callbacks.onClose).toHaveBeenCalledOnce();
+    expect(callbacks.onOpenFile).not.toHaveBeenCalled();
+  });
 });
 
 describe("file picker on a remote project", () => {

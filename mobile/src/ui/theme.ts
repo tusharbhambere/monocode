@@ -1,4 +1,5 @@
-import Storage from "expo-sqlite/kv-store";
+import { Storage } from "@/platform/storage";
+import { useAppearancePreference } from "@/features/settings/appearance";
 import { createContext, use, useSyncExternalStore } from "react";
 import { StyleSheet, useColorScheme } from "react-native";
 
@@ -271,7 +272,11 @@ export const radii = {
 
 /** The scheme the app is drawn in: the phone's, unless overridden in settings. */
 export function useScheme(): Scheme {
-  return useColorScheme() === "light" ? "light" : "dark";
+  const system: Scheme = useColorScheme() === "light" ? "light" : "dark";
+  // Native reports the override through useColorScheme; the browser has no
+  // such override, so the saved preference is read here.
+  const [preference] = useAppearancePreference();
+  return preference === "system" ? system : preference;
 }
 
 /** The palette of the scheme, theme and accent the app is drawn in. */

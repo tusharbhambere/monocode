@@ -49,7 +49,7 @@ export function WorkspacePicker({
   const styles = useStyles();
   const connection = useConnection();
   const insets = useSafeAreaInsets();
-  const androidHeader = editing && Platform.OS === "android";
+  const manualHeader = editing && Platform.OS !== "ios";
   const [draft, setDraft] = useState<MobileSelection>(
     () => connection.selection ?? { projectIds: [], monoIds: [] },
   );
@@ -90,12 +90,12 @@ export function WorkspacePicker({
     <>
       <ScrollView
         contentInsetAdjustmentBehavior={
-          editing && !androidHeader ? "automatic" : "never"
+          editing && !manualHeader ? "automatic" : "never"
         }
         showsVerticalScrollIndicator={false}
         contentContainerStyle={{
           paddingTop: editing
-            ? (androidHeader ? headerHeight + 12 : 4)
+            ? (manualHeader ? headerHeight + 12 : 4)
             : insets.top + 48,
           paddingBottom: footer + 16,
           paddingHorizontal: 20,

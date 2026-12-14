@@ -2,6 +2,17 @@
 //! turn completion, and retries/compaction can outlive an individual agent_end.
 use super::*;
 
+const MAX_REASSEMBLED_BYTES: usize = 64 * 1024 * 1024;
+const MAX_CHUNKS_PER_FRAME: usize = 4096;
+
+#[derive(Default)]
+pub(super) struct ChunkBuffer {
+    count: usize,
+    parts: Vec<Option<Vec<u8>>>,
+    received: usize,
+    bytes: usize,
+}
+
 #[derive(Default)]
 pub(super) struct State {
     message: usize,
@@ -20,6 +31,10 @@ pub(super) struct State {
     catalog_poll: Option<Instant>,
     catalog_signature: String,
     catalog_models: HashMap<String, Value>,
+    chunks: HashMap<String, ChunkBuffer>,
+    negotiated_v2: bool,
+    protocol_v2: bool,
+    retried_transport_limit: bool,
 }
 
 pub(super) fn configure(command: &mut Command, request: &Request, probe: bool) {
@@ -170,7 +185,32 @@ impl Protocol {
         stdin: &mut impl Write,
     ) -> Result<Vec<Event>, String> {
         match id {
+            "native-negotiate" => Ok(Vec::new()),
             "native-commands" if !self.command_probe => Ok(Vec::new()),
+            "native-models"
+                if self.request.kind == Kind::Omp
+                    && error.to_ascii_lowercase().contains("transport limit")
+                    && !self.pi.retried_transport_limit =>
+            {
+                self.pi.retried_transport_limit = true;
+                if self.pi.protocol_v2 {
+                    self.pi_send(
+                        "native-models",
+                        json!({"type":"get_available_models"}),
+                        45,
+                        stdin,
+                    )?;
+                } else if !self.pi.negotiated_v2 {
+                    self.pi.negotiated_v2 = true;
+                    self.pi_send(
+                        "native-negotiate",
+                        json!({"type":"negotiate_protocol","protocolVersion":2}),
+                        15,
+                        stdin,
+                    )?;
+                }
+                Ok(Vec::new())
+            }
             "native-thinking" => {
                 self.pi_fast(stdin)?;
                 Ok(Vec::new())
@@ -274,6 +314,57 @@ impl Protocol {
             stdin,
         )
     }
+    fn pi_collect_chunk(&mut self, v: &Value) -> Option<Value> {
+        use base64::Engine as _;
+
+        let chunk_id = v["chunkId"].as_str().filter(|id| !id.trim().is_empty())?;
+        let index = v["index"].as_u64()? as usize;
+        let count = v["count"].as_u64()? as usize;
+        let data = v["data"].as_str()?;
+        if count == 0 || count > MAX_CHUNKS_PER_FRAME || index >= count {
+            return None;
+        }
+        let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data) else {
+            self.pi.chunks.remove(chunk_id);
+            return None;
+        };
+        let entry = self
+            .pi
+            .chunks
+            .entry(chunk_id.to_string())
+            .or_insert_with(|| ChunkBuffer {
+                count,
+                parts: vec![None; count],
+                received: 0,
+                bytes: 0,
+            });
+        if entry.count != count {
+            *entry = ChunkBuffer {
+                count,
+                parts: vec![None; count],
+                received: 0,
+                bytes: 0,
+            };
+        }
+        if entry.parts[index].is_none() {
+            if entry.bytes + bytes.len() > MAX_REASSEMBLED_BYTES {
+                self.pi.chunks.remove(chunk_id);
+                return None;
+            }
+            entry.bytes += bytes.len();
+            entry.received += 1;
+            entry.parts[index] = Some(bytes);
+        }
+        if entry.received < entry.count {
+            return None;
+        }
+        let completed = self.pi.chunks.remove(chunk_id)?;
+        let mut full = Vec::with_capacity(completed.bytes);
+        for part in completed.parts {
+            full.extend_from_slice(&part?);
+        }
+        serde_json::from_slice(&full).ok()
+    }
     pub(super) fn pi_frame(
         &mut self,
         v: Value,
@@ -281,6 +372,27 @@ impl Protocol {
     ) -> Result<Vec<Event>, String> {
         let mut events = Vec::new();
         let kind = v["type"].as_str().unwrap_or("");
+        if kind == "rpc_chunk" {
+            if let Some(reassembled) = self.pi_collect_chunk(&v) {
+                return self.pi_frame(reassembled, stdin);
+            }
+            return Ok(events);
+        }
+        if kind == "ready"
+            && self.request.kind == Kind::Omp
+            && !self.pi.negotiated_v2
+            && v["supportedProtocolVersions"]
+                .as_array()
+                .is_some_and(|versions| versions.iter().any(|ver| ver.as_u64() == Some(2)))
+        {
+            self.pi.negotiated_v2 = true;
+            self.pi_send(
+                "native-negotiate",
+                json!({"type":"negotiate_protocol","protocolVersion":2}),
+                15,
+                stdin,
+            )?;
+        }
         if kind == "response" {
             let wire = v["id"].as_str().unwrap_or("");
             if self.request.kind == Kind::Omp
@@ -309,6 +421,17 @@ impl Protocol {
                 );
             }
             match id {
+                "native-negotiate" => {
+                    self.pi.protocol_v2 = true;
+                    if self.probe && self.pi.retried_transport_limit {
+                        self.pi_send(
+                            "native-models",
+                            json!({"type":"get_available_models"}),
+                            45,
+                            stdin,
+                        )?;
+                    }
+                }
                 "native-models" => {
                     if self.request.kind == Kind::Omp {
                         self.catalog_result = Some(v["data"].clone());
@@ -836,5 +959,62 @@ mod tests {
             )
             .unwrap_err()
             .contains("Unauthorized"));
+    }
+    #[test]
+    fn omp_negotiates_v2_and_reassembles_chunked_model_catalog() {
+        use base64::Engine as _;
+
+        let mut p = protocol(Kind::Omp);
+        p.probe = true;
+        let mut out = Vec::new();
+        p.pi_start(&mut out).unwrap();
+        out.clear();
+
+        p.frame(
+            json!({"type":"ready","protocolVersion":1,"supportedProtocolVersions":[1,2]}),
+            &mut out,
+        )
+        .unwrap();
+        let sent = String::from_utf8_lossy(&out);
+        assert!(sent.contains("\"type\":\"negotiate_protocol\""));
+        out.clear();
+
+        p.frame(
+            json!({"type":"response","id":"native-models","command":"get_available_models","success":false,"error":"RPC response exceeded the transport limit"}),
+            &mut out,
+        )
+        .unwrap();
+        p.frame(
+            json!({"type":"response","id":"native-negotiate","command":"negotiate_protocol","success":true,"data":{"protocolVersion":2}}),
+            &mut out,
+        )
+        .unwrap();
+        let retry_sent = String::from_utf8_lossy(&out);
+        assert!(retry_sent.contains("\"type\":\"get_available_models\""));
+
+        let payload = serde_json::to_vec(&json!({
+            "type": "response",
+            "id": "native-models",
+            "command": "get_available_models",
+            "success": true,
+            "data": { "models": [{ "provider": "openai", "id": "gpt-5", "name": "GPT-5" }] }
+        }))
+        .unwrap();
+        let mid = payload.len() / 2;
+        let c0 = base64::engine::general_purpose::STANDARD.encode(&payload[..mid]);
+        let c1 = base64::engine::general_purpose::STANDARD.encode(&payload[mid..]);
+        p.frame(
+            json!({"type":"rpc_chunk","chunkId":"rpc-1","index":0,"count":2,"byteLength":payload.len(),"data":c0}),
+            &mut out,
+        )
+        .unwrap();
+        assert!(p.catalog_result.is_none());
+        p.frame(
+            json!({"type":"rpc_chunk","chunkId":"rpc-1","index":1,"count":2,"byteLength":payload.len(),"data":c1}),
+            &mut out,
+        )
+        .unwrap();
+        assert!(p.done);
+        assert_eq!(p.catalog_result.unwrap()["models"][0]["id"], "gpt-5");
     }
 }

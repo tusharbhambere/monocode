@@ -5773,6 +5773,10 @@ pub async fn write_attachment(name: String, data: String) -> Result<String, Stri
 fn write_attachment_sync(name: &str, data: &str) -> Result<String, String> {
     let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, data)
         .map_err(|_| "Attachment data is not valid base64.".to_string())?;
+    write_attachment_bytes_sync(name, &bytes)
+}
+
+pub(crate) fn write_attachment_bytes_sync(name: &str, bytes: &[u8]) -> Result<String, String> {
     if bytes.len() as u64 > MAX_ATTACHMENT_EMBED_BYTES {
         return Err(format!(
             "File is too large to attach (maximum {} MB).",
@@ -5802,7 +5806,7 @@ fn write_attachment_sync(name: &str, data: &str) -> Result<String, String> {
     }
     options
         .open(&path)
-        .and_then(|mut file| file.write_all(&bytes))
+        .and_then(|mut file| file.write_all(bytes))
         .map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(path.to_string_lossy().into_owned())
 }

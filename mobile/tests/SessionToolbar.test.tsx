@@ -52,6 +52,9 @@ vi.mock("react-native-svg", () => ({
   Circle: () => null,
   Path: () => null,
 }));
+vi.mock("react-native-keyboard-controller", () => ({
+  KeyboardAvoidingView: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+}));
 vi.mock("react-native", () => ({
   StyleSheet: { create: (styles: unknown) => styles },
   Platform: {

@@ -111,6 +111,7 @@ if ($null -eq $task) {
     $taskSid = ([Security.Principal.NTAccount]::new($taskSid)).Translate([Security.Principal.SecurityIdentifier]).Value
   }
   if ($taskSid -ne $sid) { throw 'The existing MonoCode task belongs to a different user.' }
+  [IO.File]::WriteAllText(${psQuote(runnerPath)}, ${psQuote(runner)}, [Text.UTF8Encoding]::new($false))
 }
 Start-ScheduledTask -TaskName $name
 `;

@@ -201,7 +201,7 @@ export function TerminalGridBackground() {
         image.src = HARNESS_ICONS[harness];
         return [harness, image];
       }),
-    ) as Record<HarnessId, HTMLImageElement>;
+    ) as Partial<Record<HarnessId, HTMLImageElement>>;
     const tintCanvas = document.createElement("canvas");
     const tintCtx = tintCanvas.getContext("2d");
     // The cell outlines never move, so they're stroked once here and

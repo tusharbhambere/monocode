@@ -220,8 +220,17 @@ export function useMobileWorkspace(options: Options) {
     };
     const publish = async () => {
       try {
-        const status = await invoke<{ enabled: boolean }>("mobile_status");
-        if (status.enabled && !disposed) await publishCatalog();
+        const status = await invoke<{
+          enabled: boolean;
+          relayEnabled?: boolean;
+          webCompanionEnabled?: boolean;
+        }>("mobile_status");
+        if (
+          (status.enabled || status.relayEnabled || status.webCompanionEnabled) &&
+          !disposed
+        ) {
+          await publishCatalog();
+        }
       } catch (error) {
         if (!disposed) console.error("Mobile workspace publish failed", error);
       }

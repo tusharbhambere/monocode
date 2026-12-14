@@ -2349,6 +2349,27 @@ header[data-tauri-drag-region] button {
   margin-top: 0.15rem;
 }
 
+.whats-new-md.agent-markdown p {
+  margin: 0;
+  color: color-mix(in srgb, var(--color-content) 84%, transparent);
+  line-height: 1.6;
+}
+
+.whats-new-md.agent-markdown strong {
+  color: var(--color-content);
+  font-weight: 600;
+}
+
+.whats-new-md.agent-markdown a {
+  color: var(--color-accent);
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.whats-new-md.agent-markdown a:hover {
+  text-decoration: underline;
+}
+
 .agent-markdown [data-streamdown="code-block-header"] {
   height: auto;
   min-height: 36px;
@@ -3789,6 +3810,15 @@ html.theme-light .mono-pill {
 .popover-backdrop,
 html.layout-inset .modal-surface {
   background: color-mix(in srgb, var(--color-content) 2%, transparent);
+}
+
+.modal-surface.modal-surface-solid,
+html.layout-inset .modal-surface.modal-surface-solid {
+  background: color-mix(
+    in srgb,
+    var(--color-background-base) 96%,
+    transparent
+  );
 }
 
 html.theme-light .popover-backdrop,

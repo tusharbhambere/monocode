@@ -9,6 +9,7 @@ import {
   leaf,
   leafIds,
   newAgentTab,
+  newAppPreviewTab,
   newChangesTab,
   newCommitTab,
   newFileTab,
@@ -743,5 +744,34 @@ describe("worktree tab cleanup", () => {
     );
     expect(snapshot.tabs.map((tab) => tab.id)).toEqual(["tab-main"]);
     expect(snapshot.sessions.map((stub) => stub.id)).toEqual(["main"]);
+  });
+
+  it("round-trips and validates appPreview workspace tabs", () => {
+    const previewFile = newAppPreviewTab("http://localhost:4100/app", "/repo", {
+      id: "prev-1",
+      title: "Local App",
+      worktreeCwd: "/repo/wt-a",
+      device: "mobile",
+    });
+    const tab = newEditorWorkspaceTab(previewFile);
+    const snapshot = collectWorkspaceSnapshot(
+      [tab],
+      [],
+      tab.id,
+      "/repo",
+      new Map(),
+    );
+    const restored = parseWorkspaceSnapshot(snapshot);
+    expect(restored?.tabs[0].editorPanes[0].files[0]?.appPreview).toEqual({
+      id: "prev-1",
+      url: "http://localhost:4100/app",
+      title: "Local App",
+      worktreeCwd: "/repo/wt-a",
+      device: "mobile",
+    });
+
+    const malformed = JSON.parse(JSON.stringify(snapshot));
+    malformed.tabs[0].editorPanes[0].files[0].appPreview.url = "javascript:alert(1)";
+    expect(parseWorkspaceSnapshot(malformed)).toBeNull();
   });
 });

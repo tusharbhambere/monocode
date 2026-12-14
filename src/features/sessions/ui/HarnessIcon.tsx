@@ -24,6 +24,22 @@ export const HARNESS_ICONS: Record<HarnessId, string> = {
   hermes,
   antigravity,
   devin,
+  gemini: antigravity,
+  copilot: codex,
+  aider: opencode,
+  goose: opencode,
+  qwen: opencode,
+  amp: opencode,
+  cline: opencode,
+  kiro: opencode,
+  roo: opencode,
+  crush: opencode,
+  vibe: opencode,
+  kimi: opencode,
+  junie: opencode,
+  auggie: opencode,
+  qoder: opencode,
+  custom: opencode,
 };
 
 /** White marks that must follow `currentColor` so they stay visible in light mode. */
@@ -35,6 +51,20 @@ export const MONOCHROME_HARNESSES = new Set<HarnessId>([
   "fx",
   "hermes",
   "devin",
+  "aider",
+  "goose",
+  "qwen",
+  "amp",
+  "cline",
+  "kiro",
+  "roo",
+  "crush",
+  "vibe",
+  "kimi",
+  "junie",
+  "auggie",
+  "qoder",
+  "custom",
 ]);
 
 function MonoIcon({
@@ -114,7 +144,7 @@ export function HarnessIcon({
       </MonoIcon>
     );
   }
-  if (harness === "opencode") {
+  if (HARNESS_ICONS[harness] === opencode) {
     return (
       <MonoIcon className={className}>
         <path

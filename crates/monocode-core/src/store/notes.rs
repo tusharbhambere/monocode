@@ -88,6 +88,59 @@ fn upsert_note(conn: &Connection, note: &NoteUpsert) -> rusqlite::Result<Note> {
     upsert_content(conn, note, "note", None)
 }
 
+pub fn list_notes_from_conn(conn: &Connection) -> Result<Vec<Note>, String> {
+    if !super::shared::has_table(conn, "notes")? {
+        return Ok(Vec::new());
+    }
+    ensure_notes_table(conn).map_err(|e| e.to_string())?;
+    let mut query = conn
+        .prepare(
+            "SELECT id, slug, title, body, source_session_id, source_cwd, tags_json,
+                    created_at, updated_at, slug_pending
+             FROM notes
+             WHERE content_kind = 'note'
+             ORDER BY updated_at DESC, id ASC",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = query.query_map([], read_note).map_err(|e| e.to_string())?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|e| e.to_string())
+}
+
+pub fn get_note_from_conn(conn: &Connection, id: &str) -> Result<Option<Note>, String> {
+    valid_id(id)?;
+    if !super::shared::has_table(conn, "notes")? {
+        return Ok(None);
+    }
+    ensure_notes_table(conn).map_err(|e| e.to_string())?;
+    get_content(conn, id, "note").map_err(|e| e.to_string())
+}
+
+pub fn upsert_note_in_conn(conn: &Connection, note: &NoteUpsert) -> Result<Note, String> {
+    valid_id(&note.id)?;
+    if note.body.len() > MAX_BODY {
+        return Err("Content is too large".into());
+    }
+    if let Some(id) = note
+        .source_session_id
+        .as_deref()
+        .filter(|id| !id.is_empty())
+    {
+        valid_id(id)?;
+    }
+    ensure_notes_table(conn).map_err(|e| e.to_string())?;
+    upsert_note(conn, note).map_err(|e| e.to_string())
+}
+
+pub fn delete_note_in_conn(conn: &Connection, id: &str) -> Result<(), String> {
+    valid_id(id)?;
+    if !super::shared::has_table(conn, "notes")? {
+        return Ok(());
+    }
+    ensure_notes_table(conn).map_err(|e| e.to_string())?;
+    delete_note(conn, id).map_err(|e| e.to_string())
+}
+
 pub(crate) fn upsert_content(
     conn: &Connection,
     note: &NoteUpsert,

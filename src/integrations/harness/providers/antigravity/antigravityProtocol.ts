@@ -41,6 +41,7 @@ export function antigravityPromptBlocks(
 
 /** The raw .par locates sibling resources relative to its process directory. */
 export function antigravitySpawnCwd(binary: string, fallback: string): string {
+  if (!binary.toLowerCase().endsWith(".par")) return fallback;
   const separator = Math.max(binary.lastIndexOf("/"), binary.lastIndexOf("\\"));
   return separator >= 0 ? binary.slice(0, separator + 1) : fallback;
 }

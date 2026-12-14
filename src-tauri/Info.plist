@@ -10,5 +10,9 @@
 	<string>MonoCode opens project folders you choose, including Documents.</string>
 	<key>NSDownloadsFolderUsageDescription</key>
 	<string>MonoCode opens project folders you choose, including Downloads.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>MonoCode uses your microphone for voice dictation.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>MonoCode uses speech recognition to transcribe voice prompts.</string>
 </dict>
 </plist>

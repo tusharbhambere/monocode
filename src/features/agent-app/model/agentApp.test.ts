@@ -1514,4 +1514,55 @@ describe("agent app commands", () => {
       ),
     ).rejects.toThrow("body is required");
   });
+
+  it("exposes preview.open and preview.snapshot actions cleanly", async () => {
+    const { source, host } = fixture();
+    const openPreview = vi.fn(async () => ({
+      previewId: "prev-1",
+      url: "http://localhost:4100/",
+      title: "App",
+    }));
+    const snapshotPreview = vi.fn(async () => ({
+      previewId: "prev-1",
+      url: "http://localhost:4100/",
+      path: "C:/tmp/monocode-attachments/preview-prev-1.png",
+      width: 640,
+      height: 360,
+      byteSize: 4096,
+    }));
+
+    const opened = await handleAgentApp(
+      source,
+      "prev-open-1",
+      "preview.open",
+      { url: "http://localhost:4100/", reveal: true },
+      { ...host, openPreview, snapshotPreview },
+    );
+    expect(opened).toMatchObject({
+      previewId: "prev-1",
+      url: "http://localhost:4100/",
+    });
+    expect(openPreview).toHaveBeenCalledWith({
+      url: "http://localhost:4100/",
+      reveal: true,
+    });
+
+    const shot = await handleAgentApp(
+      source,
+      "prev-snap-1",
+      "preview.snapshot",
+      { selector: ".hero", returnBase64: false },
+      { ...host, openPreview, snapshotPreview },
+    );
+    expect(shot).toMatchObject({
+      previewId: "prev-1",
+      width: 640,
+      height: 360,
+      path: "C:/tmp/monocode-attachments/preview-prev-1.png",
+    });
+    expect(snapshotPreview).toHaveBeenCalledWith({
+      selector: ".hero",
+      returnBase64: false,
+    });
+  });
 });

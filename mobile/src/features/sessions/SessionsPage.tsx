@@ -158,6 +158,7 @@ export function SessionsPage({
             <SessionFilterMenu value={filter} onChange={setFilter} harnesses={harnesses} />
           }
         />
+        {actions.dialogs}
       </View>
     </AnimationsPaused>
   );

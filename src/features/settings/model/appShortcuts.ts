@@ -20,6 +20,7 @@ const APP_SHORTCUTS: [string, string, boolean][] = [
   ["App: Command Palette", "p", true],
   ["View: Reload", "r", true],
   ["App: Search", "k", false],
+  ["App: Attention Queue", "u", true],
   ["App: Settings", ",", false],
   ["App: Find in Files", "f", true],
 ];

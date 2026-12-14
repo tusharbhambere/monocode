@@ -2,6 +2,12 @@ import { useContext, useEffect, useState, useSyncExternalStore } from "react";
 import { findModel } from "../../sessions/model/models";
 import { orchestrator } from "../model/orchestration";
 import {
+  daemonPulseStatusLabel,
+  daemonPulsesForParent,
+  daemonPulsesStore,
+  isDaemonPulseBlocked,
+} from "../model/daemonPulses";
+import {
   orchestrationTaskLabel,
   type OrchestrationSummary,
 } from "../model/orchestrationSummary";
@@ -40,8 +46,17 @@ export function OrchestrationSidebarAgents({
     orchestrator.snapshot,
     orchestrator.snapshot,
   );
+  const daemonPulses = useSyncExternalStore(
+    daemonPulsesStore.subscribe,
+    daemonPulsesStore.snapshot,
+    daemonPulsesStore.snapshot,
+  );
+  const daemonChildren = daemonPulsesForParent(daemonPulses.nodes, leadId);
   const [error, setError] = useState<string>();
   const [pending, setPending] = useState(false);
+  const [daemonDraftByPulse, setDaemonDraftByPulse] = useState<
+    Record<string, string>
+  >({});
   // Rows expand independently, so several agents can be watched side by side.
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(
     () => new Set(),
@@ -276,6 +291,215 @@ export function OrchestrationSidebarAgents({
                   </div>
                 </div>
               )}
+            </div>
+          );
+        })}
+        {daemonChildren.map((pulse) => {
+          const blocked = isDaemonPulseBlocked(pulse);
+          const unreadCount = daemonPulses.unreadByPulse[pulse.id]?.length ?? 0;
+          const label = daemonPulseStatusLabel(pulse);
+          return (
+            <div
+              key={`daemon:${pulse.id}`}
+              data-daemon-pulse={pulse.id}
+              className="mt-1 rounded-md border border-content/8 bg-content/3 px-2 py-1.5 text-[11px]"
+            >
+              <div className="flex items-center gap-1.5">
+                <span className="min-w-0 flex-1 truncate font-medium text-content/85">
+                  {pulse.title}
+                </span>
+                {pulse.leasedPort ? (
+                  <span
+                    className="rounded bg-content/10 px-1 py-0.5 font-mono text-[10px] text-content/60"
+                    title={`Leased localhost port ${pulse.leasedPort}`}
+                  >
+                    :{pulse.leasedPort}
+                  </span>
+                ) : null}
+                {unreadCount > 0 ? (
+                  <span className="rounded bg-accent/20 px-1 py-0.5 text-[10px] font-medium text-accent">
+                    {unreadCount} msg
+                  </span>
+                ) : null}
+                <span
+                  className={`shrink-0 ${
+                    blocked || pulse.status === "failed"
+                      ? "text-amber-400"
+                      : pulse.status === "working"
+                        ? "text-accent"
+                        : pulse.status === "completed"
+                          ? "text-emerald-400"
+                          : "text-content/45"
+                  }`}
+                >
+                  {label}
+                </span>
+              </div>
+              {pulse.blockedReason?.kind === "approval" ? (
+                <div className="mt-1.5 flex items-center justify-end gap-1">
+                  <button
+                    type="button"
+                    className={solidAction}
+                    disabled={pending}
+                    onClick={() =>
+                      void perform(async () => {
+                        await daemonPulsesStore.respondApproval(
+                          pulse.id,
+                          pulse.blockedReason?.kind === "approval"
+                            ? pulse.blockedReason.request_id
+                            : undefined,
+                          "allow",
+                        );
+                      })
+                    }
+                  >
+                    Allow
+                  </button>
+                  <button
+                    type="button"
+                    className={action}
+                    disabled={pending}
+                    onClick={() =>
+                      void perform(async () => {
+                        await daemonPulsesStore.respondApproval(
+                          pulse.id,
+                          pulse.blockedReason?.kind === "approval"
+                            ? pulse.blockedReason.request_id
+                            : undefined,
+                          "deny",
+                        );
+                      })
+                    }
+                  >
+                    Deny
+                  </button>
+                </div>
+              ) : pulse.blockedReason?.kind === "question" ? (
+                <div className="mt-1.5 space-y-1">
+                  <p className="text-[11px] leading-snug text-content/75">
+                    {pulse.blockedReason.prompt}
+                  </p>
+                  <div className="flex items-center gap-1">
+                    <input
+                      type="text"
+                      value={daemonDraftByPulse[pulse.id] ?? ""}
+                      onChange={(e) => {
+                        const value = e.currentTarget.value;
+                        setDaemonDraftByPulse((prev) => ({
+                          ...prev,
+                          [pulse.id]: value,
+                        }));
+                      }}
+                      placeholder="Reply to question…"
+                      disabled={pending}
+                      className="h-6 min-w-0 flex-1 rounded border border-stroke bg-background px-1.5 text-[11px] text-content outline-none focus:border-accent"
+                    />
+                    <button
+                      type="button"
+                      className={solidAction}
+                      disabled={
+                        pending || !(daemonDraftByPulse[pulse.id] ?? "").trim()
+                      }
+                      onClick={() => {
+                        const reply = (daemonDraftByPulse[pulse.id] ?? "").trim();
+                        if (!reply) return;
+                        const reqId =
+                          pulse.blockedReason?.kind === "question"
+                            ? pulse.blockedReason.request_id
+                            : undefined;
+                        void perform(async () => {
+                          await daemonPulsesStore.answer(pulse.id, reqId, [
+                            [reply],
+                          ]);
+                          setDaemonDraftByPulse((prev) => ({
+                            ...prev,
+                            [pulse.id]: "",
+                          }));
+                        });
+                      }}
+                    >
+                      Answer
+                    </button>
+                    <button
+                      type="button"
+                      className={action}
+                      disabled={pending}
+                      onClick={() =>
+                        void perform(async () => {
+                          await daemonPulsesStore.stop(pulse.id);
+                        })
+                      }
+                    >
+                      Stop
+                    </button>
+                  </div>
+                </div>
+              ) : pulse.blockedReason?.kind === "loop_detected" ||
+                pulse.blockedReason?.kind === "budget_exceeded" ? (
+                <div className="mt-1.5 flex items-center gap-1">
+                  <input
+                    type="text"
+                    value={daemonDraftByPulse[pulse.id] ?? ""}
+                    onChange={(e) => {
+                      const value = e.currentTarget.value;
+                      setDaemonDraftByPulse((prev) => ({
+                        ...prev,
+                        [pulse.id]: value,
+                      }));
+                    }}
+                    placeholder="Send guidance to resume…"
+                    disabled={pending}
+                    className="h-6 min-w-0 flex-1 rounded border border-stroke bg-background px-1.5 text-[11px] text-content outline-none focus:border-accent"
+                  />
+                  <button
+                    type="button"
+                    className={solidAction}
+                    disabled={
+                      pending || !(daemonDraftByPulse[pulse.id] ?? "").trim()
+                    }
+                    onClick={() => {
+                      const guidance = (daemonDraftByPulse[pulse.id] ?? "").trim();
+                      if (!guidance) return;
+                      void perform(async () => {
+                        await daemonPulsesStore.steer(pulse.id, guidance);
+                        setDaemonDraftByPulse((prev) => ({
+                          ...prev,
+                          [pulse.id]: "",
+                        }));
+                      });
+                    }}
+                  >
+                    Steer
+                  </button>
+                  <button
+                    type="button"
+                    className={action}
+                    disabled={pending}
+                    onClick={() =>
+                      void perform(async () => {
+                        await daemonPulsesStore.stop(pulse.id);
+                      })
+                    }
+                  >
+                    Stop
+                  </button>
+                </div>
+              ) : pulse.status === "working" || pulse.status === "blocked" ? (
+                <div className="mt-1 flex justify-end">
+                  <button
+                    type="button"
+                    className={action}
+                    disabled={pending}
+                    onClick={() =>
+                      void perform(async () => {
+                        await daemonPulsesStore.stop(pulse.id);
+                      })
+                    }
+                  >
+                    Stop
+                  </button>
+                </div>
+              ) : null}
             </div>
           );
         })}

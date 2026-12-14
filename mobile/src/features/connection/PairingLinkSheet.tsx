@@ -1,7 +1,6 @@
-import { BottomSheet, RNHostView } from "@expo/ui";
+import { AdaptiveBottomSheet } from "@/ui/AdaptiveBottomSheet";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, TextInput, useWindowDimensions, View } from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { themedStyles, useColors, useScheme } from "@/ui/theme";
 
@@ -19,7 +18,6 @@ export function PairingLinkSheet({
   const scheme = useScheme();
   const styles = useStyles();
   const { width } = useWindowDimensions();
-  const { bottom } = useSafeAreaInsets();
   const input = useRef<TextInput>(null);
   const [link, setLink] = useState("");
   // Focused once the sheet is up, as focusing during its slide drops the keyboard.
@@ -39,14 +37,13 @@ export function PairingLinkSheet({
     onConnect(value);
   };
   return (
-    <BottomSheet
+    <AdaptiveBottomSheet
       isPresented={isPresented}
       onDismiss={dismiss}
-      contentPadding={0}
       containerColor={colors.sheet}
     >
-      <RNHostView matchContents={{ vertical: true }}>
-        <View style={[styles.sheet, { width, paddingBottom: Math.max(bottom, 16) + 8 }]}>
+      {/* The sheet keeps the bottom safe-area inset itself. */}
+      <View style={[styles.sheet, { width, paddingBottom: 8 }]}>
           <Text accessibilityRole="header" style={styles.title}>
             Paste a pairing link
           </Text>
@@ -85,8 +82,7 @@ export function PairingLinkSheet({
             <Text style={styles.buttonLabel}>Connect</Text>
           </Pressable>
         </View>
-      </RNHostView>
-    </BottomSheet>
+    </AdaptiveBottomSheet>
   );
 }
 

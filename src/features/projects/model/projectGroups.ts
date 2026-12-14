@@ -2,6 +2,7 @@ import { pathKey } from "../../../shared/lib/paths";
 import { PROJECT_MASCOTS } from "./projectMascots";
 import { TAB_GROUP_COLORS, tabGroupColor } from "../../workspace/model/tabGroups";
 import { notifyProjectPathsChanged } from "./recents";
+import { schedulePreferencesMirror } from "../../settings/model/kvPreferences";
 
 const GROUPS_KEY = "monocode.projectGroups";
 const ASSIGNMENTS_KEY = "monocode.projectGroupAssignments";
@@ -80,6 +81,7 @@ export function saveProjectGroups(groups: ProjectGroup[]): boolean {
   });
   try {
     localStorage.setItem(GROUPS_KEY, JSON.stringify(normalized));
+    schedulePreferencesMirror();
     notifyProjectPathsChanged();
     return true;
   } catch {
@@ -115,6 +117,7 @@ export function saveProjectGroupAssignments(
 ): boolean {
   try {
     localStorage.setItem(ASSIGNMENTS_KEY, JSON.stringify(assignments));
+    schedulePreferencesMirror();
     notifyProjectPathsChanged();
     return true;
   } catch {

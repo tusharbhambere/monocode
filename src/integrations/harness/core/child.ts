@@ -357,13 +357,17 @@ export async function spawnChild(
   codexStore?: "mono",
   /** `devin acp` only: start with an approval rule for every edit. */
   devinAskEdits?: boolean,
+  explicitBinaryPath?: string | null,
 ): Promise<void> {
   livePid.delete(sessionId);
   pendingExit.delete(sessionId);
   ownedChildren.add(sessionId);
-  const binaryPath = binaryProvider
-    ? runtimeProviderBinaryPath(binaryProvider)
-    : undefined;
+  const binaryPath =
+    explicitBinaryPath !== undefined
+      ? explicitBinaryPath
+      : binaryProvider && binaryProvider !== "custom"
+        ? runtimeProviderBinaryPath(binaryProvider)
+        : undefined;
   const pid = await invoke<number>("harness_spawn", {
     sessionId,
     command,
@@ -427,7 +431,7 @@ async function resolveHarnessBinary(
       binaryPath: configuredPath,
     });
   }
-  const command: Record<ConfigurableBinaryProvider, string> = {
+  const directCommands: Partial<Record<ConfigurableBinaryProvider, string>> = {
     claude: "harness_resolve_claude",
     codex: "harness_resolve_codex",
     cursor: "harness_resolve_cursor",
@@ -440,7 +444,25 @@ async function resolveHarnessBinary(
     antigravity: "harness_resolve_antigravity",
     devin: "harness_resolve_devin",
   };
-  return invoke(command[provider]);
+  const direct = directCommands[provider];
+  if (direct) return invoke(direct);
+  return invoke("harness_resolve_provider", { provider });
+}
+
+export function resolveSimpleProviderBinary(
+  provider: ConfigurableBinaryProvider,
+  binaryPath?: string | null,
+): Promise<{ path: string }> {
+  return resolveHarnessBinary(provider, binaryPath);
+}
+
+export function resolveCustomCliBinary(
+  command: string,
+): Promise<{ path: string }> {
+  return invoke("harness_resolve_provider", {
+    provider: "custom",
+    command: command.trim(),
+  });
 }
 
 export function resolveCursorBinary(

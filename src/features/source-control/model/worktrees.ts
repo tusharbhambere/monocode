@@ -9,6 +9,7 @@ import { isFilesystemTab, type FilePaneTab } from "../../workspace/model/layout"
 import { isEqualOrInside, parentPath, pathKey } from "../../../shared/lib/paths";
 import { isBlankSession } from "../../projects/model/projectReturn";
 import { newSession, sessionWorkCwd, type Session } from "../../sessions/model/session";
+import { prepareWorktreeWithHooks } from "./worktreeHooks";
 
 export type Worktree = {
   path: string;
@@ -27,11 +28,12 @@ export type Worktrees = { worktrees: Worktree[]; defaultRoot: string };
 export const listWorktrees = (cwd: string) =>
   invokeWorkspace<Worktrees>("git_worktrees", { cwd });
 
-export async function createWorktree(
+async function createWorktreeWithHookMode(
   cwd: string,
   branch: string,
   base: string,
   existing: boolean,
+  interactive: boolean,
 ) {
   const tree = await invoke<Worktree>("git_worktree_create", {
     cwd,
@@ -40,7 +42,27 @@ export async function createWorktree(
     existing,
   });
   notifyGitChanged();
+  await prepareWorktreeWithHooks(cwd, tree.path, tree.branch, { interactive });
+  notifyGitChanged();
   return tree;
+}
+
+export async function createWorktree(
+  cwd: string,
+  branch: string,
+  base: string,
+  existing: boolean,
+) {
+  return createWorktreeWithHookMode(cwd, branch, base, existing, true);
+}
+
+export async function createWorktreeNonInteractive(
+  cwd: string,
+  branch: string,
+  base: string,
+  existing: boolean,
+) {
+  return createWorktreeWithHookMode(cwd, branch, base, existing, false);
 }
 
 export async function createOrchestrationWorktree(

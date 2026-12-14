@@ -29,6 +29,11 @@ describe.each(providers)("$id ACP protocol", ({ id, protocol, mode, blocks, mode
     expect(blocks("  ")).toEqual([]);
   });
 
+  it("uses binary dir cwd only for .par archives", () => {
+    expect(antigravity.antigravitySpawnCwd("/home/u/.local/bin/agy_acp_server.par", "/proj")).toBe("/home/u/.local/bin/");
+    expect(antigravity.antigravitySpawnCwd("C:\\Users\\Acer\\AppData\\Local\\agy\\bin\\agy.EXE", "C:\\proj")).toBe("C:\\proj");
+  });
+
   it("extracts session IDs and rejects malformed IDs", () => {
     for (const key of ["sessionId", "session_id", "id"]) {
       expect(protocol.sessionIdFromResult({ [key]: " S1 " })).toBe("S1");

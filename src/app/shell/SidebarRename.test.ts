@@ -16,6 +16,7 @@ import {
   createMono,
   saveMonoSessionId,
 } from "../../features/monos/model/mono";
+import { daemonPulsesStore } from "../../features/orchestration/model/daemonPulses";
 
 // Keep native services out of these menu/input interaction tests.
 vi.mock("../../features/source-control/hooks/useProjectDiffStats", () => ({
@@ -150,6 +151,7 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  daemonPulsesStore.resetForTests();
 });
 
 describe("project swipe navigation", () => {
@@ -209,6 +211,9 @@ describe("project swipe navigation", () => {
           render();
         }),
       };
+      // Pin the gesture clock: two quick ticks must stay inside one window even
+      // when a full run renders slowly under parallel test load.
+      vi.spyOn(performance, "now").mockReturnValue(1_000);
       act(render);
       const swipe = () => act(() => {
         container.querySelector("aside")!.dispatchEvent(new WheelEvent("wheel", {
@@ -2330,4 +2335,78 @@ it("labels preserved sessions as having no branch selected", () => {
   act(render);
   expect(card().textContent).not.toContain("No branch selected");
   expect(card().textContent).toContain("project/main");
+});
+
+it("renders daemon child pulses on sessions without legacy orchestration", async () => {
+  const listeners = new Map<string, Set<(params: unknown) => void>>();
+  await daemonPulsesStore.attach({
+    call: vi.fn(async <T>(method: string) => {
+      if (method === "pulses.list") {
+        return [
+          {
+            id: "pulse-sidebar-1",
+            parentPulseId: "session-1",
+            rootSessionId: "session-1",
+            role: "backend",
+            title: "API Subpulse",
+            harness: "claude",
+            model: "claude-sonnet-4-6",
+            cwd: "/workspace/project",
+            worktreeCwd: null,
+            status: "blocked",
+            blockedReason: {
+              kind: "approval",
+              request_id: "req-sidebar-1",
+              tool: "bash",
+            },
+            leasedPort: 4100,
+            pid: null,
+            providerSessionId: null,
+            turnsUsed: 2,
+            maxTurns: 24,
+            tokensUsed: 1200,
+            maxTokens: 500000,
+            timeoutSecs: 900,
+            isolateCredentials: true,
+            resultText: null,
+            errorText: null,
+            createdAtMs: 1000,
+            updatedAtMs: 2000,
+          },
+        ] as unknown as T;
+      }
+      if (method === "pulses.inbox") {
+        return [
+          {
+            id: "msg-sidebar-1",
+            threadId: "session-1",
+            fromPulseId: "session-1",
+            toPulseId: "pulse-sidebar-1",
+            kind: "ask",
+            payload: { question: "Run migrations?" },
+            createdAtMs: 2500,
+          },
+        ] as unknown as T;
+      }
+      return {} as T;
+    }),
+    onNotification<T>(method: string, handler: (params: T) => void) {
+      const set = listeners.get(method) ?? new Set();
+      set.add(handler as (params: unknown) => void);
+      listeners.set(method, set);
+      return () => set.delete(handler as (params: unknown) => void);
+    },
+    close: vi.fn(),
+  });
+
+  await act(async () => render());
+  const pulseRow = card().querySelector<HTMLElement>(
+    '[data-daemon-pulse="pulse-sidebar-1"]',
+  );
+  expect(pulseRow).not.toBeNull();
+  expect(pulseRow!.textContent).toContain("API Subpulse");
+  expect(pulseRow!.textContent).toContain(":4100");
+  expect(pulseRow!.textContent).toContain("1 msg");
+  expect(pulseRow!.textContent).toContain("Allow");
+  expect(pulseRow!.textContent).toContain("Deny");
 });

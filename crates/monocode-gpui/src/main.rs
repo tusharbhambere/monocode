@@ -16,6 +16,7 @@ mod composer_motion;
 mod composer_runner;
 mod context_meter;
 mod conversation;
+mod daemon_bridge;
 #[cfg(debug_assertions)]
 mod dev_reload;
 mod diff_view;
@@ -188,7 +189,7 @@ fn main() {
         .first()
         .is_some_and(|arg| arg == "--version" || arg == "-V")
     {
-        println!("Monocode Native {}", notifications::updater::version());
+        println!("MonoCode Native {}", notifications::updater::version());
         return;
     }
     if cli_args.first().is_some_and(|a| a == "visual-mcp") {
@@ -263,7 +264,7 @@ fn main() {
             }
             "--help" | "-h" => {
                 println!(
-                    "monocode-gpui [--cwd PATH] [--dev-data | --monocode-data | --monocode-db PATH]\nDevelopment builds use a separate database; release builds use the installed MonoCode database.\n--dev-data opens an isolated development database using Monocode's existing schema.\n--monocode-data opens the existing desktop monocode.db directly.\n--monocode-db PATH opens a specific desktop database.\n--fixture, --chat-fixture and --visual-fixture add local samples to isolated development data only.\nvisual docs prints the native visual SDK reference.\nvisual check/show --input FILE validates or publishes native session visuals.\nvisual-mcp runs the session visual tool server over standard input/output.\n--check-data validates and lists the selected store read-only, then exits."
+                    "monocode-gpui [--cwd PATH] [--dev-data | --monocode-data | --monocode-db PATH]\nDevelopment builds use a separate database; release builds use the installed MonoCode database.\n--dev-data opens an isolated development database using MonoCode's existing schema.\n--monocode-data opens the existing desktop monocode.db directly.\n--monocode-db PATH opens a specific desktop database.\n--fixture, --chat-fixture and --visual-fixture add local samples to isolated development data only.\nvisual docs prints the native visual SDK reference.\nvisual check/show --input FILE validates or publishes native session visuals.\nvisual-mcp runs the session visual tool server over standard input/output.\n--check-data validates and lists the selected store read-only, then exits."
                 );
                 return;
             }
@@ -275,7 +276,7 @@ fn main() {
     }
     if use_monocode && (fixture || chat_fixture || visual_fixture) {
         eprintln!(
-            "Fixtures require --dev-data; they cannot be written into your Monocode database."
+            "Fixtures require --dev-data; they cannot be written into your MonoCode database."
         );
         std::process::exit(2);
     }
@@ -308,6 +309,12 @@ fn main() {
     let mut db = if check_data {
         Store::read_monocode(&database)
     } else {
+        let _ = daemon_bridge::prepare_unified_store(&database);
+        if let Some(parent) = database.parent()
+            && let Some(daemon) = daemon_bridge::discover_live_daemon(parent)
+        {
+            log::info!("Attached GPUI to live monocode-daemon at {}", daemon.ws_url);
+        }
         Store::open_monocode(&database)
     }
     .unwrap_or_else(|error| {
@@ -317,7 +324,7 @@ fn main() {
     if check_data {
         match db.sessions() {
             Ok(sessions) => eprintln!(
-                "Database: {}\n{} saved sessions; existing Monocode schema; no import or migration.",
+                "Database: {}\n{} saved sessions; existing MonoCode schema; no import or migration.",
                 database.display(),
                 sessions.len()
             ),
@@ -473,7 +480,7 @@ fn main() {
                     // its controls as native titlebar double-click/drag gestures.
                     app_owns_titlebar_drag: cfg!(target_os = "macos"),
                     titlebar: Some(TitlebarOptions {
-                        title: Some("Monocode Native".into()),
+                        title: Some("MonoCode Native".into()),
                         // Windows also drops its caption: the app's drag areas
                         // hit-test as the caption and the frame still resizes.
                         appears_transparent: cfg!(any(target_os = "macos", target_os = "windows")),

@@ -15,6 +15,7 @@ import {
   Alert,
   AppState,
   Linking,
+  Platform,
   Pressable,
   Text,
   View,
@@ -29,9 +30,17 @@ import Animated, {
 } from "react-native-reanimated";
 
 import { Icon } from "@/ui/Icon";
+import { showAlert } from "@/ui/alert";
 import { themedStyles, useColors } from "@/ui/theme";
 
-import { formatElapsed, meterLevel, prepareDictation, transcribe } from "./dictation";
+import {
+  createWebSpeechRecognizer,
+  formatElapsed,
+  meterLevel,
+  prepareDictation,
+  transcribe,
+} from "./dictation";
+import type { SpeechRecognitionLike } from "./dictation.web";
 
 const BUTTON = 36;
 /** Readings kept for the waveform, newest last. */
@@ -66,6 +75,9 @@ export function DictationBar({ onClose }: { onClose: (words: string | null) => v
   const [phase, setPhase] = useState<Phase>("preparing");
   const stage = useRef<Phase>("preparing");
   const recorder = useRef<AudioRecorder | null>(null);
+  const webRecognizer = useRef<SpeechRecognitionLike | null>(null);
+  const webTranscript = useRef("");
+  const webStartedAt = useRef(0);
   const [seconds, setSeconds] = useState(0);
   const levels = useSharedValue<number[]>(Array(HISTORY).fill(0));
   // Read through a function: TypeScript keeps a ref's narrowing across awaits.
@@ -78,13 +90,31 @@ export function DictationBar({ onClose }: { onClose: (words: string | null) => v
   const fail = (title: string, reason: unknown) => {
     if (stage.current === "done") return;
     stage.current = "done";
-    Alert.alert(title, reason instanceof Error ? reason.message : String(reason));
+    showAlert(title, reason instanceof Error ? reason.message : String(reason));
     close.current(null);
   };
 
   const finish = async () => {
+    if (stage.current !== "recording") return;
+    if (webRecognizer.current) {
+      const rec = webRecognizer.current;
+      stage.current = "transcribing";
+      setPhase("transcribing");
+      try {
+        rec.stop();
+        await new Promise((resolve) => setTimeout(resolve, 120));
+        const words = webTranscript.current.trim();
+        if (stage.current !== "transcribing") return;
+        stage.current = "done";
+        if (!words) showAlert("No speech heard", "Try again a little closer to the microphone.");
+        close.current(words || null);
+      } catch (reason) {
+        fail("Could not transcribe", reason);
+      }
+      return;
+    }
     const current = recorder.current;
-    if (stage.current !== "recording" || !current) return;
+    if (!current) return;
     stage.current = "transcribing";
     setPhase("transcribing");
     try {
@@ -96,7 +126,7 @@ export function DictationBar({ onClose }: { onClose: (words: string | null) => v
       const words = await transcribe(await new File(uri).arrayBuffer());
       if (stage.current !== "transcribing") return;
       stage.current = "done";
-      if (!words) Alert.alert("No speech heard", "Try again a little closer to the microphone.");
+      if (!words) showAlert("No speech heard", "Try again a little closer to the microphone.");
       close.current(words || null);
     } catch (reason) {
       fail("Could not transcribe", reason);
@@ -105,6 +135,49 @@ export function DictationBar({ onClose }: { onClose: (words: string | null) => v
 
   // Asks for the microphone, readies the language's speech assets and starts.
   useEffect(() => {
+    if (Platform.OS === "web") {
+      const rec = createWebSpeechRecognizer() as SpeechRecognitionLike | null;
+      if (!rec) {
+        fail("Voice dictation", "Voice dictation is not supported in this browser.");
+        return;
+      }
+      webRecognizer.current = rec;
+      webTranscript.current = "";
+      webStartedAt.current = Date.now();
+      rec.onresult = (event) => {
+        const parts: string[] = [];
+        for (let i = 0; i < event.results.length; i += 1) {
+          const t = event.results[i]?.[0]?.transcript?.trim();
+          if (t) parts.push(t);
+        }
+        webTranscript.current = parts.join(" ");
+      };
+      rec.onerror = (event) => {
+        if (event.error && event.error !== "aborted" && event.error !== "no-speech") {
+          fail("Voice dictation", event.error);
+        }
+      };
+      let cancelled = false;
+      queueMicrotask(() => {
+        if (cancelled || stage.current === "done") return;
+        try {
+          rec.start();
+          stage.current = "recording";
+          setPhase("recording");
+        } catch (reason) {
+          fail("Could not start dictation", reason);
+        }
+      });
+      return () => {
+        cancelled = true;
+        stage.current = "done";
+        webRecognizer.current = null;
+        try {
+          rec.abort();
+        } catch {}
+      };
+    }
+
     let created: AudioRecorder | null = null;
     const start = async () => {
       const permission = await requestRecordingPermissionsAsync();
@@ -113,7 +186,7 @@ export function DictationBar({ onClose }: { onClose: (words: string | null) => v
         stage.current = "done";
         Alert.alert(
           "Microphone access",
-          "Monocode needs the microphone to take dictation.",
+          "MonoCode needs the microphone to take dictation.",
           permission.canAskAgain
             ? [{ text: "OK" }]
             : [
@@ -176,6 +249,13 @@ export function DictationBar({ onClose }: { onClose: (words: string | null) => v
   useEffect(() => {
     if (phase !== "recording") return;
     const timer = setInterval(() => {
+      if (webRecognizer.current) {
+        setSeconds(Math.floor((Date.now() - webStartedAt.current) / 1000));
+        const history = levels.get();
+        const activeLevel = webTranscript.current ? 0.55 : 0.18;
+        levels.set([...history.slice(1), activeLevel]);
+        return;
+      }
       const status = recorder.current?.getStatus();
       if (!status) return;
       const level = meterLevel(status.metering);

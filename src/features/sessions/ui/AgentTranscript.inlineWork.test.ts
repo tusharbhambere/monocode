@@ -1049,7 +1049,7 @@ it.each(["Follow up", "👍"])(
   },
 );
 
-it("does not repeat a thought's first paragraph above it once opened", () => {
+it("expands a thought's full trace when clicked", () => {
   act(() =>
     root.render(
       createElement(MonoActivityTrail, {
@@ -1066,15 +1066,13 @@ it("does not repeat a thought's first paragraph above it once opened", () => {
     ),
   );
   const row = container.querySelector<HTMLButtonElement>(
-    '[aria-label="Show thinking: Check the config first."]',
+    "button.thought-line__head[aria-expanded]",
   )!;
+  expect(row.getAttribute("aria-expanded")).toBe("false");
 
   act(() => row.click());
 
-  expect(row.getAttribute("aria-label")).toBe("Hide thinking");
-  expect(row.textContent).toBe("Thinking");
-  expect(container.textContent?.split("Check the config first.")).toHaveLength(
-    2,
-  );
+  expect(row.getAttribute("aria-expanded")).toBe("true");
+  expect(container.textContent).toContain("Check the config first.");
   expect(container.textContent).toContain("Then run the tests.");
 });

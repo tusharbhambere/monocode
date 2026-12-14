@@ -3,6 +3,8 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { joinPath, slash } from "../../shared/lib/paths";
 import { REMOTE_PATH_PREFIX } from "../../shared/lib/remotePaths";
 import type { InterjectionMeta } from "../../features/sessions/model/session";
+import * as daemonFs from "../daemon/fs";
+import { isDaemonTransportActive } from "../daemon/transport";
 
 export { REMOTE_PATH_PREFIX } from "../../shared/lib/remotePaths";
 
@@ -135,6 +137,7 @@ export type ProjectFile = {
 };
 
 export function listDir(path: string): Promise<FsEntry[]> {
+  if (isDaemonTransportActive()) return daemonFs.listDir(path);
   return invoke<FsEntry[]>("list_dir", { path });
 }
 
@@ -484,14 +487,17 @@ export function createPath(
   name: string,
   isDir: boolean,
 ): Promise<string> {
+  if (isDaemonTransportActive()) return daemonFs.createPath(parent, name, isDir);
   return invoke<string>("create_path", { parent, name, isDir }).then(slash);
 }
 
 export function renamePath(path: string, name: string): Promise<string> {
+  if (isDaemonTransportActive()) return daemonFs.renamePath(path, name);
   return invoke<string>("rename_path", { path, name }).then(slash);
 }
 
 export function deletePath(path: string): Promise<void> {
+  if (isDaemonTransportActive()) return daemonFs.deletePath(path);
   return invoke<void>("delete_path", { path });
 }
 
@@ -605,11 +611,13 @@ export function statFiles(paths: string[]): Promise<FileMtime[]> {
 }
 
 export function readTextFile(path: string): Promise<string> {
+  if (isDaemonTransportActive()) return daemonFs.readTextFile(path);
   return invoke<string>("read_text_file", { path });
 }
 
 /** Raw bytes for media previews. Arrives as an ArrayBuffer, not base64. */
 export async function readBinaryFile(path: string): Promise<Uint8Array> {
+  if (isDaemonTransportActive()) return daemonFs.readBinaryFile(path);
   const buffer = await invoke<ArrayBuffer | string>("read_binary_file", {
     path,
   });
@@ -650,6 +658,7 @@ export function deleteGeneratedImages(paths: string[]): Promise<void> {
 }
 
 export function writeTextFile(path: string, content: string): Promise<void> {
+  if (isDaemonTransportActive()) return daemonFs.writeTextFile(path, content);
   return invoke<void>("write_text_file", { path, content });
 }
 

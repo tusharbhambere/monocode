@@ -11,6 +11,7 @@ mod codex_mono_store;
 mod control;
 pub mod control_cli;
 mod cursor_store;
+mod daemon;
 mod devin_config;
 mod devin_usage;
 mod external_editor;
@@ -39,6 +40,7 @@ mod notes;
 mod notifications;
 mod pasteboard;
 mod pi_usage;
+pub mod preview;
 mod project_logo;
 mod provider_session_transfer;
 mod pty;
@@ -58,25 +60,62 @@ mod tool_detail;
 mod trackpad_zoom;
 #[cfg(target_os = "windows")]
 mod tray;
+mod updater_manifest;
+mod voice_dictation;
 mod window;
 mod window_transfer;
 #[cfg(windows)]
 mod windows;
+#[cfg(target_os = "windows")]
+mod windows_permissions;
+mod worktree_hooks;
 mod worktree_lifecycle;
 mod worktrees;
 
 // Phase 1 seam: spawn / kill harness children per MonoCode thread.
 // Adapters own the protocol; this host only supervises processes.
 
+/// Directories this app owns. They are never projects: the installed binary
+/// starts with its install folder as cwd, which used to leak in as a project
+/// and reopen there on every launch.
+#[tauri::command]
+fn app_install_dirs() -> Vec<String> {
+    install_dir()
+        .map(|dir| vec![fs::path_to_js(&dir)])
+        .unwrap_or_default()
+}
+
+fn install_dir() -> Option<std::path::PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.to_path_buf()))
+}
+
+/// A cwd inside the install tree is the app's own folder, not a project;
+/// anything else (a checkout launched with `cargo run`) is kept.
+fn usable_default_cwd(cwd: &std::path::Path, install: Option<&std::path::Path>) -> bool {
+    match install {
+        Some(dir) => !cwd.starts_with(dir),
+        None => true,
+    }
+}
+
 /// Project directory for new sessions — prefer cwd, else home.
 #[tauri::command]
 fn default_cwd() -> String {
-    if let Ok(cwd) = std::env::current_dir() {
-        return fs::path_to_js(&cwd);
+    let home = || {
+        dirs_home()
+            .map(|home| fs::path_to_js(std::path::Path::new(&home)))
+            .unwrap_or_else(|| "~".into())
+    };
+    let Ok(cwd) = std::env::current_dir() else {
+        return home();
+    };
+    if usable_default_cwd(&cwd, install_dir().as_deref()) {
+        fs::path_to_js(&cwd)
+    } else {
+        home()
     }
-    dirs_home()
-        .map(|home| fs::path_to_js(std::path::Path::new(&home)))
-        .unwrap_or_else(|| "~".into())
 }
 
 #[tauri::command]
@@ -277,11 +316,16 @@ pub fn run() {
         })
         .manage(harness::HarnessHost::new())
         .manage(pty::PtyHost::new())
+        .manage(worktree_hooks::WorktreeHookHost::new())
+        .manage(daemon::DaemonHost::new())
         .manage(remote::RemoteConnections::default())
         .manage(window_transfer::WindowTransferState::new())
+        .manage(voice_dictation::VoiceDictationState::default())
+        .manage(preview::PreviewHost::default())
         .setup(|app| {
             harness::reap_orphaned_harness_processes();
             session_store::init(app.handle())?;
+            daemon::init(app.handle())?;
             control::init(app.handle())?;
             mobile_access::init(app.handle())?;
             reminders::init(app.handle());
@@ -303,6 +347,8 @@ pub fn run() {
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.set_decorations(false);
                     let _ = window.set_shadow(true);
+                    #[cfg(target_os = "windows")]
+                    windows_permissions::install_mic_permission(&window);
                 }
             }
             Ok(())
@@ -339,6 +385,7 @@ pub fn run() {
             control::control_authorize_turn,
             control::control_turn_finished,
             control::app_cli_path,
+            app_install_dirs,
             default_cwd,
             home_dir,
             notifications::notification_permission,
@@ -439,6 +486,10 @@ pub fn run() {
             jira::jira_issue_thread,
             jira::jira_issue_comment,
             link_preview::fetch_link_preview,
+            updater_manifest::fetch_latest_android_manifest,
+            voice_dictation::voice_dictation_start,
+            voice_dictation::voice_dictation_stop,
+            voice_dictation::voice_dictation_transcribe_whisper,
             fs::git_branches,
             fs::git_checkout,
             fs::git_create_branch,
@@ -451,6 +502,18 @@ pub fn run() {
             worktrees::git_worktree_remove,
             worktrees::git_orchestration_worktree_remove,
             worktrees::git_orchestration_branch_remove,
+            worktree_hooks::worktree_hooks_inspect,
+            worktree_hooks::worktree_hooks_trust,
+            worktree_hooks::worktree_hooks_revoke,
+            worktree_hooks::worktree_hooks_run_setup,
+            worktree_hooks::worktree_hooks_cancel,
+            daemon::daemon_status,
+            daemon::daemon_set_service_mode,
+            daemon::daemon_stop,
+            daemon::daemon_remote_attach,
+            daemon::daemon_remote_list,
+            daemon::daemon_remote_detach,
+            daemon::daemon_remote_map_path,
             fs::create_path,
             fs::rename_path,
             fs::delete_path,
@@ -487,6 +550,7 @@ pub fn run() {
             harness::harness_resolve_codex,
             harness::harness_resolve_opencode,
             harness::harness_resolve_configured,
+            harness::harness_resolve_provider,
             harness::harness_runtime_binary_paths,
             harness::harness_resolve_claude,
             harness::claude_mcp_list,
@@ -525,6 +589,7 @@ pub fn run() {
             rate_limits::fetch_opencode_go_usage,
             devin_usage::fetch_devin_usage,
             pty::pty_spawn,
+            pty::pty_attach_or_spawn,
             pty::pty_write,
             pty::pty_resize,
             pty::pty_status,
@@ -551,6 +616,13 @@ pub fn run() {
             session_store::session_take_in_flight,
             session_store::workspace_set_snapshot,
             session_store::workspace_get_snapshot,
+            session_store::preferences_get_all,
+            session_store::preferences_set_batch,
+            session_store::preferences_delete,
+            session_store::board_state_list,
+            session_store::board_state_set_column,
+            session_store::board_state_link_session,
+            session_store::board_state_delete,
             notes::notes_list,
             notes::notes_get,
             notes::notes_upsert,
@@ -651,6 +723,12 @@ pub fn run() {
             project_logo::save_project_logo,
             project_logo::remove_project_logo,
             project_logo::forget_logo_file,
+            preview::preview_open,
+            preview::preview_sync_bounds,
+            preview::preview_navigate,
+            preview::preview_set_inspect,
+            preview::preview_capture,
+            preview::preview_close,
         ])
         .build(context)
         .expect("error while building MonoCode");
@@ -658,6 +736,7 @@ pub fn run() {
     app.run(|handle, event| match event {
         #[cfg(target_os = "macos")]
         tauri::RunEvent::Reopen { .. } => {
+            let _ = daemon::ensure_running(handle);
             // A visible floating panel must not make a hidden workspace
             // unreachable from the Dock.
             if !window::workspace_windows(handle)
@@ -687,6 +766,7 @@ pub fn run() {
                 .iter()
                 .any(|window| window.label() != label);
             control::window_closed(handle, &label);
+            preview::window_closed(handle, &label);
             #[cfg(target_os = "macos")]
             mono_chat::window_closed(handle, &label);
             if !other_window {
@@ -715,17 +795,38 @@ pub fn run() {
 }
 
 fn reap_harness_children(handle: &tauri::AppHandle) {
+    preview::close_all(handle);
+    voice_dictation::shutdown(handle);
     if let Some(host) = handle.try_state::<harness::HarnessHost>() {
         host.kill_all();
     }
     if let Some(host) = handle.try_state::<pty::PtyHost>() {
         host.kill_all();
     }
+    if let Some(host) = handle.try_state::<worktree_hooks::WorktreeHookHost>() {
+        host.kill_all();
+    }
+    daemon::shutdown(handle);
 }
 
 #[cfg(test)]
 mod tests {
-    use super::should_request_quit;
+    use super::{should_request_quit, usable_default_cwd};
+
+    #[test]
+    fn default_cwd_never_points_into_the_install_tree() {
+        let install = std::path::Path::new("/opt/MonoCode");
+        assert!(!usable_default_cwd(install, Some(install)));
+        assert!(!usable_default_cwd(
+            &install.join("resources"),
+            Some(install)
+        ));
+        assert!(usable_default_cwd(
+            std::path::Path::new("/work/repo"),
+            Some(install)
+        ));
+        assert!(usable_default_cwd(std::path::Path::new("/work/repo"), None));
+    }
 
     #[test]
     fn explicit_exit_requests_quit() {

@@ -27,6 +27,7 @@ import {
   type FloatingMonoEntry,
   type FloatingMonoView,
 } from "../model/floatingMono";
+import { MonoCodeLogo } from "../../../shared/ui/MonoCodeLogo";
 import { MonoComposer } from "./MonoComposer";
 import { MonoStatusDot } from "./MonoRailMascot";
 import { MonoStatus } from "./MonoStatus";
@@ -241,10 +242,9 @@ export function FloatingMonoChat({ onShown }: { onShown: () => void }) {
                 className="size-12"
               />
             ) : (
-              <img
-                src="/monocode.png"
-                alt=""
-                className="size-18 object-contain"
+              <MonoCodeLogo
+                variant="loader"
+                className="size-16 text-content"
               />
             )}
             <p className="text-[13px] text-content/50">

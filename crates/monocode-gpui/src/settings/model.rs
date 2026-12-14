@@ -486,7 +486,7 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
     (
         "claude-entrypoint",
         Section::Providers,
-        "Identify as Monocode to Claude",
+        "Use a custom Claude client identifier",
         "entrypoint sdk-cli label usage limit 5-hour window rate experimental",
     ),
     (

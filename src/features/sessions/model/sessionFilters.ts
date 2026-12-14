@@ -139,7 +139,10 @@ export function timeFilterStart(time: SessionTimeFilter, now: number): number {
 }
 
 function isHarnessId(value: unknown): value is HarnessId {
-  return typeof value === "string" && (HARNESSES as string[]).includes(value);
+  return (
+    typeof value === "string" &&
+    ((HARNESSES as string[]).includes(value) || value === "custom")
+  );
 }
 
 function isTimeFilter(value: unknown): value is SessionTimeFilter {

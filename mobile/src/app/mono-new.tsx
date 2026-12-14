@@ -1,15 +1,17 @@
 import * as Haptics from "expo-haptics";
 import { router, Stack } from "expo-router";
+import { useHeaderHeight } from "expo-router/react-navigation";
 import { useState } from "react";
 import {
   ActivityIndicator,
-  Alert,
+  Platform,
   Pressable,
   ScrollView,
   Text,
   TextInput,
   View,
 } from "react-native";
+import { showAlert } from "@/ui/alert";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useConnection } from "@/features/connection/ConnectionProvider";
@@ -35,6 +37,8 @@ const pick = <T,>(items: readonly T[]) => items[Math.floor(Math.random() * items
 export default function NewMonoScreen() {
   const { command, refresh, selection, select } = useConnection();
   const insets = useSafeAreaInsets();
+  const headerHeight = useHeaderHeight();
+  const contentTop = Platform.OS !== "ios" ? headerHeight + 12 : undefined;
   const styles = useStyles();
   const colors = useColors();
   const scheme = useScheme();
@@ -63,7 +67,7 @@ export default function NewMonoScreen() {
       monoCreated(monoId);
     } catch (reason) {
       setCreating(false);
-      Alert.alert(
+      showAlert(
         "Couldn’t create a Mono",
         reason instanceof Error ? reason.message : String(reason),
       );
@@ -73,10 +77,12 @@ export default function NewMonoScreen() {
   return (
     <View style={styles.container}>
       <ScrollView
-        // Clear of the native header, which it scrolls under.
-        contentInsetAdjustmentBehavior="automatic"
+        // Clear of the native header, which it scrolls under. Android doesn't
+        // apply iOS's automatic content insets under transparent headers.
+        contentInsetAdjustmentBehavior={contentTop === undefined ? "automatic" : "never"}
         contentContainerStyle={[
           styles.content,
+          contentTop === undefined ? null : { paddingTop: contentTop },
           { paddingBottom: BUTTON_HEIGHT + Math.max(insets.bottom, 16) + 32 },
         ]}
         keyboardShouldPersistTaps="handled"

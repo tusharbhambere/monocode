@@ -10,8 +10,8 @@ import {
 } from "react";
 import { AppState, Platform } from "react-native";
 import Constants from "expo-constants";
-import * as SecureStore from "expo-secure-store";
-import Storage from "expo-sqlite/kv-store";
+import { SecureStorage } from "@/platform/secureStorage";
+import { Storage } from "@/platform/storage";
 import type {
   Project,
   Mono,
@@ -29,12 +29,34 @@ import {
   type Desktop,
   type Identity,
 } from "./nativeLink";
+import type { RelayConnectionState } from "./relayCore";
+import {
+  closeAllRelaySessions,
+  subscribeTransport,
+  type ActiveTransport,
+} from "./relayRouter";
 import { normalizeSelection, type MobileSelection } from "./selection";
+
+export type PulseSummary = {
+  pulseId?: string;
+  id?: string;
+  name?: string;
+  role?: string;
+  harness?: string;
+  status?: string;
+  cwd?: string;
+  workspacePath?: string;
+  branch?: string;
+  unread?: number;
+  question?: string;
+};
 
 export type Catalog = {
   projects: Project[];
   monos: Mono[];
   sessions: SessionSummary[];
+  pulses?: PulseSummary[];
+  headless?: boolean;
   addresses?: Desktop["addresses"];
   /** The desktop answers Mono profiles, editing, reset, delete and create;
    *  the older desktop app sends no such flag. */
@@ -58,6 +80,9 @@ type Connection = {
   connected: boolean;
   working: boolean;
   error: string | null;
+  transport: ActiveTransport;
+  relayState: RelayConnectionState;
+  relayPeers: number;
   pair: (text: string) => Promise<void>;
   refresh: () => Promise<void>;
   select: (selection: MobileSelection) => Promise<void>;
@@ -73,18 +98,24 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
   const [connected, setConnected] = useState(false);
   const [working, setWorking] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [transportInfo, setTransportInfo] = useState<{
+    transport: ActiveTransport;
+    relayState: RelayConnectionState;
+    relayPeers: number;
+  }>({ transport: "none", relayState: "idle", relayPeers: 0 });
   const active = useRef<Pairing | null>(null);
   const refreshing = useRef(false);
   const lastCatalog = useRef<string | null>(null);
   const pairingNow = useRef(false);
   const generation = useRef(0);
+  useEffect(() => subscribeTransport(setTransportInfo), []);
   useEffect(() => {
     let disposed = false;
     void (async () => {
       try {
         const [desktop, identity] = await Promise.all([
           Storage.getItem(PAIRING),
-          SecureStore.getItemAsync(IDENTITY),
+          SecureStorage.getItemAsync(IDENTITY),
         ]);
         if (disposed || !desktop || !identity) return;
         const value: Pairing = {
@@ -175,38 +206,68 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
     setError(null);
     try {
       const invitation = parseInvitation(text);
-      const existing = await SecureStore.getItemAsync(IDENTITY);
+      const existing = await SecureStorage.getItemAsync(IDENTITY);
       const identity = existing
         ? (JSON.parse(existing) as Identity)
         : await nativeCall<Identity>({ operation: "identity" });
-      await SecureStore.setItemAsync(IDENTITY, JSON.stringify(identity), {
-        keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
-      });
-      const fingerprint = await nativeCall<string>({
-        operation: "fingerprint",
-        identity: invitation.identity,
-      });
-      const proof = await nativeCall<string>({
-        operation: "proof",
-        identity,
-        invitation: fingerprint,
-      });
-      const desktop = await nativeCall<Desktop>({
-        operation: "exchange",
-        identity: invitation.identity,
-        pin: invitation.fingerprint,
-        addresses: invitation.addresses,
-        request: {
-          version: 1,
-          id: "enroll",
-          method: "device.enroll",
-          params: {
-            certificate: identity.certificate,
-            proof,
-            name: deviceName(),
-          },
-        },
-      });
+      await SecureStorage.setItemAsync(IDENTITY, JSON.stringify(identity));
+
+      let desktop: Desktop | null = null;
+      const canTryLan =
+        Platform.OS !== "web" &&
+        Boolean(invitation.identity) &&
+        Boolean(invitation.fingerprint) &&
+        Boolean(invitation.addresses?.length);
+
+      if (canTryLan && invitation.identity && invitation.fingerprint && invitation.addresses) {
+        try {
+          const fingerprint = await nativeCall<string>({
+            operation: "fingerprint",
+            identity: invitation.identity,
+          });
+          const proof = await nativeCall<string>({
+            operation: "proof",
+            identity,
+            invitation: fingerprint,
+          });
+          const enrolled = await nativeCall<Desktop>({
+            operation: "exchange",
+            identity: invitation.identity,
+            pin: invitation.fingerprint,
+            addresses: invitation.addresses,
+            request: {
+              version: 1,
+              id: "enroll",
+              method: "device.enroll",
+              params: {
+                certificate: identity.certificate,
+                proof,
+                name: deviceName(),
+              },
+            },
+          });
+          desktop = {
+            ...enrolled,
+            relay: invitation.relay,
+          };
+        } catch (lanErr) {
+          if (!invitation.relay) throw lanErr;
+        }
+      }
+
+      if (!desktop) {
+        if (!invitation.relay) {
+          throw new Error("Desktop LAN connection failed and no E2EE Relay was configured.");
+        }
+        desktop = {
+          name: invitation.name || "MonoCode Desktop",
+          fingerprint: invitation.fingerprint || `relay:${invitation.relay.room}`,
+          addresses: invitation.addresses ?? [],
+          deviceId: `companion-${invitation.relay.room.slice(0, 12)}`,
+          relay: invitation.relay,
+        };
+      }
+
       const value = { desktop, identity };
       await Storage.setItem(PAIRING, JSON.stringify(desktop));
       const chosen = await Storage.getItem(
@@ -245,6 +306,7 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
     lastCatalog.current = null;
     setSelection(null);
     setError(null);
+    closeAllRelaySessions();
     await Storage.removeItem(PAIRING);
     if (value) {
       void request(value, "device.leave").catch(() => {});
@@ -252,6 +314,33 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
     }
     // Keep this installation's identity, so a new invitation can recover cleanly.
   }, []);
+  useEffect(() => {
+    if (Platform.OS !== "web" || typeof window === "undefined") return;
+    const rawHash = window.location.hash;
+    if (!rawHash || rawHash.length < 2) return;
+    const hashParams = new URLSearchParams(rawHash.slice(1));
+    const encoded = hashParams.get("p") ?? hashParams.get("relay");
+    if (!encoded) return;
+    // Immediately strip pairing secret from URL fragment before async work.
+    try {
+      window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
+    } catch {
+      window.location.hash = "";
+    }
+    let decoded = encoded;
+    try {
+      decoded = decodeURIComponent(encoded);
+    } catch {
+      decoded = encoded;
+    }
+    let active = true;
+    queueMicrotask(() => {
+      if (active) void pair(decoded);
+    });
+    return () => {
+      active = false;
+    };
+  }, [pair]);
   const command = useCallback(
     async <T,>(
       method: string,
@@ -274,6 +363,9 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
       connected,
       working,
       error,
+      transport: transportInfo.transport,
+      relayState: transportInfo.relayState,
+      relayPeers: transportInfo.relayPeers,
       pair,
       refresh,
       select,
@@ -288,6 +380,7 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
       connected,
       working,
       error,
+      transportInfo,
       pair,
       refresh,
       select,

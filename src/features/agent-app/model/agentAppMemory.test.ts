@@ -100,7 +100,7 @@ it("redacts secrets and refuses sessions that are not the Mono", async () => {
   await run("memory.add", { fact: "deploy token=abc123secretvalue" });
   expect(files.get("MEMORY.md")).not.toContain("abc123secretvalue");
   await expect(fixture(false).run("memory.read")).rejects.toThrow(
-    "Mono",
+    "Memory belongs to the Mono's conversation",
   );
 });
 
