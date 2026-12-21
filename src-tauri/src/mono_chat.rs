@@ -177,7 +177,6 @@ pub fn init(app: &AppHandle) -> tauri::Result<()> {
     let mut tray = TrayIconBuilder::with_id(TRAY)
         .tooltip("Chat with a Mono")
         .menu(&menu(app, &[], &[])?)
-        .icon_as_template(true)
         .on_menu_event(|app, event| {
             let id = event.id().as_ref();
             if let Some(mono_id) = id.strip_prefix(SELECT) {
@@ -188,7 +187,7 @@ pub fn init(app: &AppHandle) -> tauri::Result<()> {
                 crate::window::request_quit(app);
             }
         });
-    tray = tray.icon(menu_bar_icon().map_err(std::io::Error::other)?);
+    tray = tray.icon_templated(menu_bar_icon().map_err(std::io::Error::other)?);
     let tray = tray.build(app)?;
     menu_bar::decorate(&tray)?;
     // Read natively so a hidden icon never flashes in before a window loads.

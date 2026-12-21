@@ -19,8 +19,7 @@ export function codexConfigOverrides(
   home: string,
 ): Record<string, unknown> {
   const withoutUnset = (value: unknown): unknown => {
-    if (Array.isArray(value))
-      return value.filter((item) => item !== null).map(withoutUnset);
+    if (Array.isArray(value)) return value.map(withoutUnset);
     if (value !== null && typeof value === "object") {
       return Object.fromEntries(
         Object.entries(value)

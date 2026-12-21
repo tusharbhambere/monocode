@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Antigravity** supports multiple accounts on macOS, like Claude Code and Codex: **Settings → Accounts → Add account** signs a new Google account in through `agy login`, and each account gets its own sessions, usage meters, identity and footer switching. Each account runs `agy` with a private home that has its own keychain, so signing in never replaces your default `agy` login. Your other dotfiles, SSH keys and projects are linked into that home, so the agent's commands keep working.
+
+### Fixed
+
+- **Running work** on macOS now counts the memory a process really holds, compressed and swapped pages included, instead of its resident size, which shrinks under exactly the memory pressure the panel reports.
+- **Running work** on macOS keeps build daemons with the session that started them after they leave its process tree (Gradle and Kotlin daemons reparent to launchd), so each is listed with its own Stop instead of holding memory unseen. Stopping the session itself still leaves them running.
+- **Antigravity** on macOS and Linux now runs through the `agy` CLI (`agy acp`) and its existing sign-in, instead of the standalone `agy_acp_server.par`, which answered every new session with "Authentication required" and left the picker on one placeholder model. The `.par` server is still used when the CLI is not installed. Accept-edits, full-access and plan modes now send the mode ids `agy acp` advertises, and a model id the session does not list no longer fails the turn.
+
 ## [0.16.0] - 2026-10-19
 
 ### Added

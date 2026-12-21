@@ -144,15 +144,17 @@ pub struct AntigravityBinary {
     pub args: Vec<String>,
 }
 
+pub(crate) fn is_antigravity_cli_path(path: &Path) -> bool {
+    binary_name_eq(path, "agy")
+        || path.to_str().is_some_and(|s| {
+            s.rsplit(['/', '\\'])
+                .next()
+                .is_some_and(|name| name.eq_ignore_ascii_case("agy.exe"))
+        })
+}
+
 fn antigravity_args_for(path: Option<&Path>) -> Vec<String> {
-    let is_agy_cli = path.is_some_and(|p| {
-        binary_name_eq(p, "agy")
-            || p.to_str().is_some_and(|s| {
-                s.rsplit(['/', '\\'])
-                    .next()
-                    .is_some_and(|name| name.eq_ignore_ascii_case("agy.exe"))
-            })
-    }) || (path.is_none() && cfg!(windows));
+    let is_agy_cli = path.is_some_and(is_antigravity_cli_path) || (path.is_none() && cfg!(windows));
     if is_agy_cli {
         vec!["acp".into(), "--stdio".into()]
     } else if cfg!(target_os = "linux") {
@@ -920,7 +922,8 @@ pub fn harness_resolve_devin() -> Result<CursorBinary, String> {
         })
 }
 
-/// Antigravity runs via `agy_acp_server.par` on Unix and `agy acp --stdio` on Windows.
+/// Antigravity runs via `agy acp --stdio`, falling back to the standalone
+/// `agy_acp_server.par` on Unix when the CLI is not installed.
 #[tauri::command(async)]
 pub fn harness_resolve_antigravity() -> Result<AntigravityBinary, String> {
     resolve_antigravity()
@@ -929,13 +932,8 @@ pub fn harness_resolve_antigravity() -> Result<AntigravityBinary, String> {
             path: path.to_string_lossy().into_owned(),
         })
         .ok_or_else(|| {
-            if cfg!(windows) {
-                "Antigravity CLI (agy) not found. Install Antigravity and sign in, then retry."
-                    .into()
-            } else {
-                "Antigravity ACP server (agy_acp_server.par) not found. Install Antigravity and run `agy` once in Terminal."
-                    .into()
-            }
+            "Antigravity CLI (agy) not found. Install Antigravity and run `agy` once in Terminal to sign in."
+                .into()
         })
 }
 
@@ -1000,6 +998,7 @@ pub fn harness_spawn(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     prepare_child(&mut cmd, &command);
+    cmd.env(HARNESS_SESSION_ENV, &session_id);
     apply_provider_account(&app, &mut cmd, account.as_ref())?;
     let codex_store = match codex_store.as_deref() {
         None => None,
@@ -1193,12 +1192,20 @@ pub(crate) fn provider_account_dir(
     Ok(Some(dir))
 }
 
+/// Providers whose CLIs can run under an isolated MonoCode account profile.
+/// Antigravity isolates its keyring credential only on macOS, where the
+/// keychain is found through `HOME` (see `antigravity_profile`).
+pub(crate) fn supports_account_profiles(provider: &str) -> bool {
+    matches!(provider, "claude" | "codex")
+        || (provider == "antigravity" && cfg!(target_os = "macos"))
+}
+
 pub(crate) fn provider_account_path(
     app: &AppHandle,
     provider: &str,
     account_id: &str,
 ) -> Result<PathBuf, String> {
-    if provider != "claude" && provider != "codex" {
+    if !supports_account_profiles(provider) {
         return Err("Provider account profiles are not supported for this provider".into());
     }
     if account_id == DEFAULT_PROVIDER_ACCOUNT_ID {
@@ -1287,6 +1294,7 @@ fn apply_provider_account(
                 .env_remove("CODEX_API_KEY")
                 .env_remove("CODEX_ACCESS_TOKEN");
         }
+        "antigravity" => crate::antigravity_profile::apply(cmd, &dir)?,
         _ => unreachable!("provider_account_dir validates the provider"),
     }
     Ok(())
@@ -1602,12 +1610,24 @@ pub(crate) fn exec_output(
     cwd: Option<&str>,
     timeout: Duration,
 ) -> Result<std::process::Output, String> {
+    exec_output_with(command, args, cwd, timeout, |_| Ok(()))
+}
+
+/// `exec_output` with a final hook to adjust the child, e.g. its account profile.
+pub(crate) fn exec_output_with(
+    command: &str,
+    args: &[String],
+    cwd: Option<&str>,
+    timeout: Duration,
+    configure: impl FnOnce(&mut Command) -> Result<(), String>,
+) -> Result<std::process::Output, String> {
     let mut cmd = monocode_core::process::command_for_binary(Path::new(command));
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     prepare_child(&mut cmd, command);
+    configure(&mut cmd)?;
     if let Some(dir) = cwd {
         let workdir = expand_home(dir);
         if workdir.is_dir() {
@@ -1639,7 +1659,11 @@ const KILL_ESCALATE: Duration = Duration::from_secs(2);
 const KILL_ALL_GRACE: Duration = Duration::from_millis(300);
 #[cfg(not(windows))]
 const KILL_ALL_KILL_WAIT: Duration = Duration::from_millis(150);
-const HARNESS_PARENT_ENV: &str = "MONOCODE_HARNESS_PARENT";
+pub(crate) const HARNESS_PARENT_ENV: &str = "MONOCODE_HARNESS_PARENT";
+/// Names the session a child was started for. A build daemon that outlives
+/// its client leaves the process tree, and this is how the running-work list
+/// still finds whose it is.
+pub(crate) const HARNESS_SESSION_ENV: &str = "MONOCODE_HARNESS_SESSION";
 
 /// An interactive shell has to source the user's whole rc file; nvm alone can
 /// take a second.
@@ -1718,7 +1742,7 @@ pub(crate) fn terminate(pid: u32) {
 }
 
 fn terminate_after(pid: u32, escalate: Duration) {
-    if pid == 0 || pid == 1 {
+    if pid <= 1 || pid > i32::MAX as u32 {
         return;
     }
     #[cfg(windows)]
@@ -1740,7 +1764,11 @@ fn terminate_after(pid: u32, escalate: Duration) {
 
 /// SIGTERM every tree, then SIGKILL whatever is still standing, before return.
 pub(crate) fn terminate_all(pids: &[u32]) {
-    let pids: Vec<u32> = pids.iter().copied().filter(|pid| *pid > 1).collect();
+    let pids: Vec<u32> = pids
+        .iter()
+        .copied()
+        .filter(|pid| *pid > 1 && *pid <= i32::MAX as u32)
+        .collect();
     #[cfg(windows)]
     for pid in pids {
         signal_tree(pid, TreeSignal::Kill);
@@ -1792,6 +1820,9 @@ enum TreeSignal {
 fn signal_tree(pid: u32, signal: TreeSignal) {
     #[cfg(unix)]
     {
+        if pid <= 1 || pid > i32::MAX as u32 {
+            return;
+        }
         let sig = match signal {
             TreeSignal::Term => libc::SIGTERM,
             TreeSignal::Kill => libc::SIGKILL,
@@ -1827,6 +1858,9 @@ fn signal_tree(pid: u32, signal: TreeSignal) {
 fn tree_alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
+        if pid <= 1 || pid > i32::MAX as u32 {
+            return false;
+        }
         let ipid = pid as i32;
         unsafe { libc::kill(ipid, 0) == 0 || libc::kill(-ipid, 0) == 0 }
     }
@@ -1839,12 +1873,15 @@ fn tree_alive(pid: u32) -> bool {
 
 #[cfg(unix)]
 fn process_alive(pid: u32) -> bool {
-    if pid == 0 {
+    if pid <= 1 || pid > i32::MAX as u32 {
         return false;
     }
     #[cfg(unix)]
     {
-        unsafe { libc::kill(pid as i32, 0) == 0 }
+        unsafe {
+            libc::kill(pid as i32, 0) == 0
+                || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+        }
     }
     #[cfg(not(unix))]
     {
@@ -1987,18 +2024,30 @@ fn harness_parent_from_bytes(buf: &[u8]) -> Option<u32> {
     let mut needle = Vec::with_capacity(HARNESS_PARENT_ENV.len() + 1);
     needle.extend_from_slice(HARNESS_PARENT_ENV.as_bytes());
     needle.push(b'=');
-    let pos = buf
+    let mut offset = 0usize;
+    while let Some(rel) = buf[offset..]
         .windows(needle.len())
-        .position(|chunk| chunk == needle)?;
-    let start = pos + needle.len();
-    let digits = buf[start..]
-        .iter()
-        .take_while(|b| b.is_ascii_digit())
-        .count();
-    std::str::from_utf8(&buf[start..start + digits])
-        .ok()?
-        .parse()
-        .ok()
+        .position(|chunk| chunk == needle)
+    {
+        let pos = offset + rel;
+        let boundary_ok = pos == 0 || matches!(buf[pos - 1], 0 | b' ' | b'\t' | b'\n');
+        if boundary_ok {
+            let start = pos + needle.len();
+            let digits = buf[start..]
+                .iter()
+                .take_while(|b| b.is_ascii_digit())
+                .count();
+            if digits > 0 {
+                return std::str::from_utf8(&buf[start..start + digits])
+                    .ok()?
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|p| *p > 1);
+            }
+        }
+        offset = pos + 1;
+    }
+    None
 }
 
 /// List processes by argv, then open environ only for agent CLIs. Linux
@@ -2312,13 +2361,7 @@ fn resolve_harness_binary_override(provider: &str, binary_path: &str) -> Result<
         "omp" => &["omp"],
         "fx" => &["fx"],
         "hermes" => &["hermes"],
-        "antigravity" => {
-            if cfg!(windows) {
-                &["agy", "agy_acp_server.par"]
-            } else {
-                &["agy_acp_server.par", "agy"]
-            }
-        }
+        "antigravity" => &["agy", "agy_acp_server.par"],
         "devin" => &["devin"],
         _ => simple_provider_binary_names(provider)
             .ok_or_else(|| format!("Unsupported configured harness provider: {provider}"))?,
@@ -2533,6 +2576,17 @@ fn resolve_claude() -> Option<PathBuf> {
         candidates.push(home.join(".local/bin/claude"));
         candidates.push(home.join(".claude/local/claude"));
         candidates.push(home.join(".local/share/claude/claude"));
+        if let Ok(entries) = std::fs::read_dir(home.join(".local/share/claude/versions")) {
+            let mut versions: Vec<PathBuf> = entries
+                .filter_map(Result::ok)
+                .map(|entry| entry.path())
+                .filter(|path| path.is_file())
+                .collect();
+            versions.sort();
+            if let Some(latest) = versions.pop() {
+                candidates.push(latest);
+            }
+        }
         candidates.push(home.join(".npm-global/bin/claude"));
         candidates.push(home.join(".cargo/bin/claude"));
         candidates.push(home.join("n/bin/claude"));
@@ -2717,20 +2771,42 @@ fn resolve_devin() -> Option<PathBuf> {
     first_binary(candidates)
 }
 
+pub(crate) fn resolve_antigravity_for_usage(binary_path: Option<&str>) -> Result<PathBuf, String> {
+    match binary_path.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(path) => resolve_harness_binary_override("antigravity", path),
+        None => resolve_antigravity().ok_or_else(|| {
+            "Antigravity CLI (agy) not found. Install Antigravity and run `agy` once in Terminal to sign in."
+                .into()
+        }),
+    }
+}
+
 fn resolve_antigravity() -> Option<PathBuf> {
+    // The `agy` CLI ships its own ACP server (`agy acp`) and shares the login
+    // the user made in Terminal. The standalone `.par` server keeps separate
+    // credentials (~/.gemini/antigravity-acp/settings.json) and answers
+    // `session/new` with "Authentication required" when they are missing, so
+    // it is only a fallback for machines without the CLI.
+    let mut cli = Vec::new();
+    if let Some(from_shell) = which_via_login_shell("agy") {
+        cli.push(from_shell);
+    }
+    #[cfg(windows)]
+    if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+        cli.push(local_app_data.join("agy/bin/agy"));
+    }
+    if let Some(home) = dirs_home().map(PathBuf::from) {
+        cli.push(home.join(".local/bin/agy"));
+    }
+    if !cfg!(windows) {
+        cli.push(PathBuf::from("/opt/homebrew/bin/agy"));
+        cli.push(PathBuf::from("/usr/local/bin/agy"));
+    }
+    if let Some(path) = first_binary_matching(cli, is_antigravity_cli) {
+        return Some(path);
+    }
     if cfg!(windows) {
-        let mut candidates = Vec::new();
-        if let Some(from_shell) = which_via_login_shell("agy") {
-            candidates.push(from_shell);
-        }
-        #[cfg(windows)]
-        if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
-            candidates.push(local_app_data.join("agy/bin/agy"));
-        }
-        if let Some(home) = dirs_home().map(PathBuf::from) {
-            candidates.push(home.join(".local/bin/agy"));
-        }
-        return first_binary_matching(candidates, is_antigravity_cli);
+        return None;
     }
     let mut candidates = Vec::new();
     if let Some(home) = dirs_home().map(PathBuf::from) {
@@ -2800,17 +2876,23 @@ fn read_mentions_pi_coding_agent(path: &Path) -> bool {
 }
 
 fn file_mentions_pi_coding_agent(path: &Path) -> bool {
-    if read_mentions_pi_coding_agent(path) {
-        return true;
-    }
     #[cfg(windows)]
-    for ext in ["bunx", "cmd", "bat"] {
-        let sibling = path.with_extension(ext);
-        if sibling != path && sibling.is_file() && read_mentions_pi_coding_agent(&sibling) {
+    {
+        if read_mentions_pi_coding_agent(path) {
             return true;
         }
+        for ext in ["bunx", "cmd", "bat"] {
+            let sibling = path.with_extension(ext);
+            if sibling != path && sibling.is_file() && read_mentions_pi_coding_agent(&sibling) {
+                return true;
+            }
+        }
+        false
     }
-    false
+    #[cfg(not(windows))]
+    {
+        read_mentions_pi_coding_agent(path)
+    }
 }
 
 fn help_output_for_args(path: &Path, args: &[&str], timeout: Duration) -> Option<String> {

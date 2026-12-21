@@ -145,15 +145,27 @@ fn picker_name(row: &Value, fallback: &str, resolved: &str) -> String {
         .copied()
         .collect::<Vec<_>>()
         .join(".");
-    let pattern = regex::Regex::new(&format!(
-        r"(?i)^(Claude\s+)?({})(.*)$",
-        regex::escape(&family)
-    ))
-    .unwrap();
-    let Some(captures) = pattern.captures(name) else {
-        return name.into();
+    let (prefix, after_prefix) = match name.get(..6) {
+        Some(head) if head.eq_ignore_ascii_case("claude") => {
+            let rest = &name[6..];
+            let trimmed = rest.trim_start();
+            if trimmed.len() < rest.len() {
+                (&name[..name.len() - trimmed.len()], trimmed)
+            } else {
+                ("", name)
+            }
+        }
+        _ => ("", name),
     };
-    let suffix = captures.get(3).unwrap().as_str();
+    if after_prefix.len() < family.len()
+        || !after_prefix
+            .get(..family.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(&family))
+    {
+        return name.into();
+    }
+    let matched_family = &after_prefix[..family.len()];
+    let suffix = &after_prefix[family.len()..];
     let version_suffix = suffix.trim_start();
     let version_suffix = version_suffix
         .strip_prefix('v')
@@ -164,11 +176,7 @@ fn picker_name(row: &Value, fallback: &str, resolved: &str) -> String {
     {
         return name.into();
     }
-    format!(
-        "{}{} {version}{suffix}",
-        captures.get(1).map_or("", |m| m.as_str()),
-        &captures[2]
-    )
+    format!("{prefix}{matched_family} {version}{suffix}")
 }
 
 #[cfg(test)]

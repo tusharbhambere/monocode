@@ -2,14 +2,17 @@ import { invoke } from "@tauri-apps/api/core";
 import { homeDir } from "../../../platform/tauri/fs";
 import {
   errorRateLimits,
+  parseAntigravityUsage,
   parseClaudeOAuthUsage,
   parseCodexRateLimits,
   parseDevinUsage,
   parseOpencodeGoUsage,
   unavailableRateLimits,
+  type AntigravityUsage,
   type DevinUsage,
   type ProviderRateLimits,
 } from "./rateLimits";
+import { runtimeProviderBinaryPath } from "./providerBinaryPaths";
 import type { ProviderAccountIdentity } from "./providerAccountIdentity";
 import {
   inspectHarnessBinary,
@@ -127,6 +130,55 @@ export async function fetchDevinRateLimits(): Promise<ProviderRateLimits> {
   // failure keeps the identity beside the last usage snapshot.
   if (result.httpStatus === 401 || result.httpStatus === 403) devinIdentity = null;
   return errorRateLimits("devin", result.error?.trim() || "Devin usage unavailable");
+}
+
+type AntigravityUsageFetch = {
+  status: "ok" | "error" | "unavailable" | string;
+  usage?: AntigravityUsage | null;
+  error?: string | null;
+};
+
+/**
+ * Fetch Antigravity 5h / weekly quota usage via `agy usage --json`.
+ * Runs through a Tauri command so `agy` executes with the selected profile's
+ * login (a private `HOME` for non-default accounts).
+ */
+export async function fetchAntigravityRateLimits(
+  accountId = "default",
+): Promise<ProviderRateLimits> {
+  let result: AntigravityUsageFetch;
+  try {
+    const binaryPath = runtimeProviderBinaryPath("antigravity");
+    result = await invoke<AntigravityUsageFetch>(
+      "fetch_antigravity_usage",
+      binaryPath ? { binaryPath, accountId } : { accountId },
+    );
+  } catch (error) {
+    return errorRateLimits(
+      "antigravity",
+      error instanceof Error
+        ? error.message
+        : "Antigravity usage unavailable",
+    );
+  }
+  if (result.status === "ok" && result.usage) {
+    const parsed = parseAntigravityUsage(result.usage);
+    if (parsed.session || parsed.weekly || parsed.monthly) return parsed;
+    return errorRateLimits(
+      "antigravity",
+      "Antigravity usage response was unexpected",
+    );
+  }
+  if (result.status === "unavailable") {
+    return unavailableRateLimits(
+      "antigravity",
+      result.error?.trim() || "Antigravity not signed in",
+    );
+  }
+  return errorRateLimits(
+    "antigravity",
+    result.error?.trim() || "Antigravity usage unavailable",
+  );
 }
 
 export type CodexRateLimitResetOutcome =

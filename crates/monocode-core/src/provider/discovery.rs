@@ -113,17 +113,23 @@ fn pi_binary_matches_marker(path: &Path) -> bool {
         }
         false
     };
-    if check_file(path) {
-        return true;
-    }
     #[cfg(windows)]
-    for ext in ["bunx", "cmd", "bat"] {
-        let sibling = path.with_extension(ext);
-        if sibling != path && sibling.is_file() && check_file(&sibling) {
+    {
+        if check_file(path) {
             return true;
         }
+        for ext in ["bunx", "cmd", "bat"] {
+            let sibling = path.with_extension(ext);
+            if sibling != path && sibling.is_file() && check_file(&sibling) {
+                return true;
+            }
+        }
+        false
     }
-    false
+    #[cfg(not(windows))]
+    {
+        check_file(path)
+    }
 }
 fn help_matches(kind: Kind, text: &str) -> bool {
     match kind {

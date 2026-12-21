@@ -148,6 +148,7 @@ describe("buildClaudeSpawnArgs", () => {
     });
     expect(args).toContain("--no-session-persistence");
     expect(args).toContain("--strict-mcp-config");
+    expect(args).toEqual(expect.arrayContaining(["--tools", ""]));
     expect(args).toEqual(expect.arrayContaining(["--max-turns", "1"]));
     const settings = args[args.indexOf("--settings") + 1];
     expect(JSON.parse(settings)).toMatchObject({ disableAllHooks: true });

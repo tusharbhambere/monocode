@@ -185,12 +185,15 @@ fn spawn_external_daemon(
     service_mode: bool,
 ) -> Result<(Child, DaemonStatus), String> {
     let token = uuid::Uuid::new_v4().to_string();
+    let token_path = data_dir.join("daemon-spawn.token");
+    monocode_daemon::write_secret_file(&token_path, token.as_bytes())
+        .map_err(|e| format!("Failed to write MonoCode daemon token file: {e}"))?;
     let web_enabled = read_web_companion_enabled(data_dir);
     let mut cmd = Command::new(bin);
     cmd.arg("--data-dir")
         .arg(data_dir)
-        .arg("--token")
-        .arg(&token)
+        .arg("--token-file")
+        .arg(&token_path)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .stdin(Stdio::null());
@@ -227,17 +230,29 @@ fn spawn_external_daemon(
     let n = reader
         .read_line(&mut line)
         .map_err(|e| format!("Failed to read MonoCode daemon ready line: {e}"))?;
+    let _ = std::fs::remove_file(&token_path);
     if n == 0 {
         let _ = child.kill();
+        let _ = child.wait();
         return Err("MonoCode daemon exited before becoming ready".into());
     }
-    let ready: Value = serde_json::from_str(line.trim())
-        .map_err(|e| format!("Invalid MonoCode daemon ready JSON: {e}"))?;
-    let ws_url = ready
+    let ready: Value = match serde_json::from_str(line.trim()) {
+        Ok(value) => value,
+        Err(e) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("Invalid MonoCode daemon ready JSON: {e}"));
+        }
+    };
+    let Some(ws_url) = ready
         .get("url")
         .and_then(Value::as_str)
-        .ok_or_else(|| "Missing ws url in MonoCode daemon ready output".to_string())?
-        .to_string();
+        .map(ToOwned::to_owned)
+    else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("Missing ws url in MonoCode daemon ready output".to_string());
+    };
     let pid = ready
         .get("pid")
         .and_then(Value::as_u64)
@@ -363,20 +378,26 @@ pub fn shutdown(app: &AppHandle) {
     if let Ok(mut tunnels) = host.remote_tunnels.lock() {
         tunnels.clear();
     }
-    let Ok(mut guard) = host.inner.lock() else {
-        return;
+    let (backend, data_dir) = {
+        let Ok(mut guard) = host.inner.lock() else {
+            return;
+        };
+        let keep_alive = guard.status.service_mode && guard.status.external_process;
+        if keep_alive {
+            return;
+        }
+        guard.status.connected = false;
+        (
+            std::mem::replace(&mut guard.backend, DaemonBackend::None),
+            guard.data_dir.clone(),
+        )
     };
-    let keep_alive = guard.status.service_mode && guard.status.external_process;
-    if keep_alive {
-        return;
-    }
-    let backend = std::mem::replace(&mut guard.backend, DaemonBackend::None);
     match backend {
         DaemonBackend::None | DaemonBackend::Attached => {}
         DaemonBackend::Child(mut child) => {
             let _ = child.kill();
             let _ = child.wait();
-            if let Some(dir) = guard.data_dir.as_deref() {
+            if let Some(dir) = data_dir.as_deref() {
                 remove_daemon_lock(dir);
             }
         }
@@ -385,7 +406,6 @@ pub fn shutdown(app: &AppHandle) {
             tauri::async_runtime::block_on(daemon.shutdown());
         }
     }
-    guard.status.connected = false;
 }
 
 #[tauri::command]
@@ -420,14 +440,23 @@ pub fn daemon_set_service_mode(
 
 #[tauri::command]
 pub fn daemon_stop(host: State<'_, DaemonHost>) -> Result<(), String> {
-    let mut guard = host.inner.lock().map_err(|_| "Daemon host lock poisoned")?;
-    let backend = std::mem::replace(&mut guard.backend, DaemonBackend::None);
+    let (backend, data_dir) = {
+        let mut guard = host.inner.lock().map_err(|_| "Daemon host lock poisoned")?;
+        guard.status.connected = false;
+        guard.status.ws_url = None;
+        guard.status.token = None;
+        guard.status.pid = None;
+        (
+            std::mem::replace(&mut guard.backend, DaemonBackend::None),
+            guard.data_dir.clone(),
+        )
+    };
     match backend {
         DaemonBackend::None | DaemonBackend::Attached => {}
         DaemonBackend::Child(mut child) => {
             let _ = child.kill();
             let _ = child.wait();
-            if let Some(dir) = guard.data_dir.as_deref() {
+            if let Some(dir) = data_dir.as_deref() {
                 remove_daemon_lock(dir);
             }
         }
@@ -436,10 +465,6 @@ pub fn daemon_stop(host: State<'_, DaemonHost>) -> Result<(), String> {
             tauri::async_runtime::block_on(daemon.shutdown());
         }
     }
-    guard.status.connected = false;
-    guard.status.ws_url = None;
-    guard.status.token = None;
-    guard.status.pid = None;
     Ok(())
 }
 

@@ -9,7 +9,7 @@ use tauri::{AppHandle, Webview};
 
 fn ensure_handler_class() -> &'static AnyClass {
     static ONCE: std::sync::OnceLock<&'static AnyClass> = std::sync::OnceLock::new();
-    *ONCE.get_or_init(|| {
+    ONCE.get_or_init(|| {
         let superclass = NSObject::class();
         let mut builder = ClassBuilder::new(c"PulsePreviewScriptMessageHandler", superclass)
             .expect("register PulsePreviewScriptMessageHandler");

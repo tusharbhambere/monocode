@@ -227,8 +227,9 @@ impl Protocol {
         }
         let pending = std::mem::take(&mut self.activities.pending);
         for frame in pending {
-            let thread =
-                text(&frame["params"]["threadId"]).or_else(|| text(&frame["params"]["thread_id"]));
+            let thread = text(&frame["params"]["threadId"])
+                .or_else(|| text(&frame["params"]["thread_id"]))
+                .or_else(|| text(&frame["params"]["thread"]["id"]));
             if let Some(owner) = thread
                 .and_then(|id| self.activities.owners.get(id))
                 .cloned()
@@ -479,12 +480,20 @@ impl Protocol {
             };
             if let Some(id) = text(&value["task_id"]) {
                 if patch["is_backgrounded"] == true {
-                    self.activities.claude_background.insert(
-                        id.into(),
-                        text(&patch["description"])
-                            .unwrap_or("Background task")
-                            .into(),
-                    );
+                    let description = text(&patch["description"])
+                        .map(str::to_owned)
+                        .or_else(|| {
+                            self.activities
+                                .claude_tasks
+                                .iter()
+                                .find(|task| task.id == id)
+                                .map(|task| task.description.clone())
+                        })
+                        .or_else(|| self.activities.claude_background.get(id).cloned())
+                        .unwrap_or_else(|| "Background task".into());
+                    self.activities
+                        .claude_background
+                        .insert(id.into(), description);
                 } else if patch["is_backgrounded"] == false {
                     self.activities.claude_background.remove(id);
                 }
@@ -492,7 +501,16 @@ impl Protocol {
                     self.activities.claude_pending.insert(id.into());
                 }
                 self.track_claude_task(id, subtype, value, patch);
-                if subtype == "task_notification" {
+                let terminal_update = subtype == "task_updated"
+                    && matches!(
+                        patch["status"]
+                            .as_str()
+                            .unwrap_or("")
+                            .to_lowercase()
+                            .as_str(),
+                        "completed" | "failed" | "killed" | "stopped"
+                    );
+                if subtype == "task_notification" || terminal_update {
                     let background = self.activities.claude_background.remove(id).is_some();
                     self.activities.claude_pending.remove(id);
                     if background && self.claude_result_seen {
@@ -626,6 +644,20 @@ impl Protocol {
             .collect();
         let tasks = &mut self.activities.claude_tasks;
         tasks.retain(|task| rows.iter().any(|row| row["task_id"] == task.id.as_str()));
+        let active_ids: std::collections::HashSet<&str> = rows
+            .iter()
+            .filter_map(|row| text(&row["task_id"]))
+            .collect();
+        self.activities
+            .claude_pending
+            .retain(|id| active_ids.contains(id.as_str()));
+        let before_bg = self.activities.claude_background.len();
+        self.activities
+            .claude_background
+            .retain(|id, _| active_ids.contains(id.as_str()));
+        if self.activities.claude_background.len() < before_bg && self.claude_result_seen {
+            self.claude_resume_at = Some(Instant::now() + Duration::from_secs(15));
+        }
         for row in rows {
             let Some(id) = text(&row["task_id"]) else {
                 continue;
@@ -661,6 +693,9 @@ impl Protocol {
         else {
             return;
         };
+        if id == parent {
+            return;
+        }
         // Progress is a child's step, never the parent Agent's final report.
         self.agent_step(
             parent,

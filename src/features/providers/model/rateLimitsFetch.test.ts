@@ -58,6 +58,7 @@ vi.mock("../../../integrations/harness/core/jsonRpc", () => ({
 import { invoke } from "@tauri-apps/api/core";
 import {
   cachedDevinIdentity,
+  fetchAntigravityRateLimits,
   fetchCodexRateLimits,
   fetchDevinRateLimits,
 } from "./rateLimitsFetch";
@@ -91,6 +92,75 @@ describe("fetchDevinRateLimits", () => {
     const limits = await fetchDevinRateLimits();
     expect(limits.status).toBe("error");
     expect(cachedDevinIdentity()).toBeNull();
+  });
+});
+
+describe("fetchAntigravityRateLimits", () => {
+  it("maps ok, unavailable, and empty responses from fetch_antigravity_usage", async () => {
+    vi.mocked(invoke).mockResolvedValueOnce({
+      status: "ok",
+      usage: {
+        sessionRemainingPercent: 97,
+        sessionResetsAt: "2026-12-21T22:16:19Z",
+        weeklyRemainingPercent: 99,
+        weeklyResetsAt: "2026-12-28T06:05:46Z",
+      },
+    });
+    const ok = await fetchAntigravityRateLimits();
+    expect(invoke).toHaveBeenLastCalledWith("fetch_antigravity_usage", {
+      accountId: "default",
+    });
+    expect(ok.status).toBe("ok");
+    expect(ok.session?.usedPercent).toBe(3);
+    expect(ok.weekly?.usedPercent).toBe(1);
+
+    vi.mocked(invoke).mockResolvedValueOnce({
+      status: "unavailable",
+      error: "Antigravity not signed in. Run `agy` once in Terminal to sign in.",
+    });
+    const unavailable = await fetchAntigravityRateLimits();
+    expect(unavailable.status).toBe("unavailable");
+    expect(unavailable.error).toContain("Antigravity not signed in");
+
+    vi.mocked(invoke).mockResolvedValueOnce({
+      status: "ok",
+      usage: {},
+    });
+    const empty = await fetchAntigravityRateLimits();
+    expect(empty.status).toBe("error");
+    expect(empty.error).toBe("Antigravity usage response was unexpected");
+  });
+
+  it("passes a configured antigravity binary path through", async () => {
+    const store = new Map<string, string>([
+      [
+        "monocode.providerBinaryPaths.v1",
+        JSON.stringify({ antigravity: "/custom/bin/agy" }),
+      ],
+    ]);
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => store.set(key, value),
+      removeItem: (key: string) => store.delete(key),
+    });
+    try {
+      vi.resetModules();
+      const { fetchAntigravityRateLimits: fetchWithPath } = await import(
+        "./rateLimitsFetch"
+      );
+      const { invoke: freshInvoke } = await import("@tauri-apps/api/core");
+      vi.mocked(freshInvoke).mockResolvedValueOnce({
+        status: "unavailable",
+        error: "not signed in",
+      });
+      await fetchWithPath();
+      expect(freshInvoke).toHaveBeenLastCalledWith("fetch_antigravity_usage", {
+        binaryPath: "/custom/bin/agy",
+        accountId: "default",
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

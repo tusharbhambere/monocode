@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use base64::Engine as _;
 use serde::Serialize;
@@ -16,18 +17,23 @@ pub struct ProviderAccountIdentity {
     pub organization: Option<String>,
 }
 
-/// Read the signed-in identity a provider CLI already cached on disk, so
-/// no token is sent anywhere. Returns `None` when the profile is not signed in.
+const IDENTITY_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Read the signed-in identity a provider CLI already cached on disk (or via
+/// `agy login --status` for Antigravity), so no token is sent anywhere.
+/// Returns `None` when the profile is not signed in.
 #[tauri::command]
 pub async fn provider_account_identity(
     app: AppHandle,
     provider: String,
     account_id: Option<String>,
+    binary_path: Option<String>,
 ) -> Result<Option<ProviderAccountIdentity>, String> {
     let dir = crate::harness::provider_account_dir(&app, &provider, account_id.as_deref())?;
     tauri::async_runtime::spawn_blocking(move || match provider.as_str() {
         "claude" => Ok(claude_identity(dir)),
         "codex" => Ok(codex_identity(dir)),
+        "antigravity" => Ok(antigravity_identity(binary_path.as_deref(), dir)),
         _ => Err("Account identity is not supported for this provider".into()),
     })
     .await
@@ -119,6 +125,57 @@ fn parse_codex_identity(auth: &Value) -> Option<ProviderAccountIdentity> {
             .and_then(|auth| text(auth, "chatgpt_plan_type"))
             .map(|plan| capitalize(&plan)),
         organization,
+    })
+}
+
+fn antigravity_identity(
+    binary_path: Option<&str>,
+    profile: Option<PathBuf>,
+) -> Option<ProviderAccountIdentity> {
+    let path = crate::harness::resolve_antigravity_for_usage(binary_path).ok()?;
+    if !crate::harness::is_antigravity_cli_path(&path) {
+        return None;
+    }
+    let command = path.to_string_lossy().into_owned();
+    let args = vec!["login".to_string(), "--status".to_string()];
+    let cwd = dirs_home();
+    let output = crate::harness::exec_output_with(
+        &command,
+        &args,
+        cwd.as_deref(),
+        IDENTITY_TIMEOUT,
+        |cmd| match profile.as_deref() {
+            Some(profile) => crate::antigravity_profile::apply(cmd, profile),
+            None => Ok(()),
+        },
+    )
+    .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    parse_antigravity_identity(&stdout)
+}
+
+/// Parse `agy login --status`, e.g. `Signed in as user@example.com (Google OAuth).`.
+fn parse_antigravity_identity(output: &str) -> Option<ProviderAccountIdentity> {
+    let line = output
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with("Signed in as "))?;
+    let rest = line.strip_prefix("Signed in as ")?.trim();
+    let rest = rest.strip_suffix('.').unwrap_or(rest).trim();
+    let email = rest
+        .split_once(" (")
+        .map(|(head, _)| head)
+        .unwrap_or(rest)
+        .trim();
+    if email.is_empty() {
+        return None;
+    }
+    Some(ProviderAccountIdentity {
+        email: Some(email.to_string()),
+        ..Default::default()
     })
 }
 
@@ -234,5 +291,22 @@ mod tests {
             parse_codex_identity(&json!({ "OPENAI_API_KEY": "sk-x" })),
             None
         );
+    }
+
+    #[test]
+    fn antigravity_reads_login_status_email() {
+        assert_eq!(
+            parse_antigravity_identity("Signed in as ada@example.com (Google OAuth).\n"),
+            identity(Some("ada@example.com"), None, None, None)
+        );
+        assert_eq!(
+            parse_antigravity_identity("Signed in as ada@example.com"),
+            identity(Some("ada@example.com"), None, None, None)
+        );
+        assert_eq!(
+            parse_antigravity_identity("Error: not signed in; run 'agy login' to sign in"),
+            None
+        );
+        assert_eq!(parse_antigravity_identity("Signed in as  "), None);
     }
 }

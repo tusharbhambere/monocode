@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import { loadRateLimits } from "./rateLimitsCache";
 import { cachedDevinIdentity } from "./rateLimitsFetch";
+import { runtimeProviderBinaryPath } from "./providerBinaryPaths";
 import type {
   ProviderAccount,
   ProviderAccountProvider,
@@ -25,9 +26,13 @@ export async function readProviderAccountIdentity(
     return cachedDevinIdentity();
   }
   try {
+    const binaryPath =
+      provider === "antigravity"
+        ? runtimeProviderBinaryPath("antigravity")
+        : null;
     return await invoke<ProviderAccountIdentity | null>(
       "provider_account_identity",
-      { provider, accountId },
+      binaryPath ? { provider, accountId, binaryPath } : { provider, accountId },
     );
   } catch {
     return null;

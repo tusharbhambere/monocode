@@ -103,10 +103,7 @@ impl Kind {
             Self::Cursor => "Cursor CLI",
             Self::Grok => "Grok Build CLI",
             Self::OpenCode => "OpenCode CLI",
-            #[cfg(windows)]
             Self::Antigravity => "Antigravity CLI (agy)",
-            #[cfg(not(windows))]
-            Self::Antigravity => "Antigravity ACP server (agy_acp_server.par)",
             Self::Pi => "Pi CLI",
             Self::Omp => "omp CLI",
             Self::Fx => "fx CLI",
@@ -161,15 +158,9 @@ mod tests {
     }
     #[test]
     fn unavailable_hint_matches_the_react_copy() {
-        #[cfg(windows)]
         assert_eq!(
             Kind::Antigravity.unavailable_hint(),
             "Antigravity CLI (agy) not found. Install it, or restart MonoCode if it is already installed."
-        );
-        #[cfg(not(windows))]
-        assert_eq!(
-            Kind::Antigravity.unavailable_hint(),
-            "Antigravity ACP server (agy_acp_server.par) not found. Install it, or restart MonoCode if it is already installed."
         );
         assert_eq!(
             Kind::Pi.unavailable_hint(),

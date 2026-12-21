@@ -1,3 +1,4 @@
+import { IS_MAC } from "../../../platform/tauri/platform";
 import { pathKey } from "../../../shared/lib/paths";
 import type { HarnessId } from "../../sessions/model/session";
 import { schedulePreferencesMirror } from "../../settings/model/kvPreferences";
@@ -25,6 +26,7 @@ export const PROVIDER_ACCOUNT_PROVIDERS = [
   "claude",
   "codex",
   "devin",
+  "antigravity",
 ] as const satisfies readonly HarnessId[];
 
 export type ProviderAccountProvider =
@@ -39,10 +41,17 @@ export function supportsProviderAccounts(
 /**
  * Providers whose CLIs can keep isolated, locally named profiles. Devin has
  * no config-dir override on Windows, so it offers only its default login.
+ *
+ * Antigravity (`agy`) has no config-dir override either; profiles run it with
+ * a private `HOME`. Only on macOS does that also isolate its credential: the
+ * login Keychain is found through `HOME`, so a profile falls back to agy's
+ * file token store inside that home. Elsewhere the OS keyring is global and a
+ * second sign-in would replace the default account's credential.
  */
 const PROFILE_PROVIDERS = [
   "claude",
   "codex",
+  "antigravity",
 ] as const satisfies readonly ProviderAccountProvider[];
 
 export type ProfileAccountProvider = (typeof PROFILE_PROVIDERS)[number];
@@ -50,6 +59,7 @@ export type ProfileAccountProvider = (typeof PROFILE_PROVIDERS)[number];
 export function supportsAccountProfiles(
   provider: HarnessId,
 ): provider is ProfileAccountProvider {
+  if (provider === "antigravity") return IS_MAC;
   return PROFILE_PROVIDERS.some((candidate) => candidate === provider);
 }
 

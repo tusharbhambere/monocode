@@ -4,6 +4,7 @@ import {
   runtimeProviderBinaryPath,
   type ConfigurableBinaryProvider,
 } from "../../../features/providers/model/providerBinaryPaths";
+import type { ProfileAccountProvider } from "../../../features/providers/model/providerAccounts";
 
 /** Process I/O is supplied by the desktop or a headless host. Provider
  * protocols never need to know which process owns their children. */
@@ -352,7 +353,7 @@ export async function spawnChild(
   command: string,
   args: string[],
   cwd: string,
-  account?: { provider: "claude" | "codex"; id: string },
+  account?: { provider: ProfileAccountProvider; id: string },
   binaryProvider?: ConfigurableBinaryProvider,
   codexStore?: "mono",
   /** `devin acp` only: start with an approval rule for every edit. */

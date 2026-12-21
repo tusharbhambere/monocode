@@ -252,8 +252,14 @@ export async function compactClaudeContext(
   input: CompactContextInput,
 ): Promise<void> {
   const settingsKey = settingsKeyFor(input);
+  const planning = input.intent === "plan";
   let live = liveByThread.get(input.sessionId);
-  if (!live || live.cwd !== input.cwd || live.settingsKey !== settingsKey) {
+  if (
+    !live ||
+    live.cwd !== input.cwd ||
+    live.settingsKey !== settingsKey ||
+    live.planning !== planning
+  ) {
     live = await ensureLive(input);
   }
   if (cancelledThreads.delete(input.sessionId)) return;
@@ -267,6 +273,12 @@ export async function compactClaudeContext(
       live.muteUpdates = false;
       live.manualCompaction = true;
       live.compactionConfirmed = false;
+      let turnErrored = false;
+      const originalOnEvent = live.onEvent;
+      live.onEvent = (event) => {
+        if (event.type === "session.error") turnErrored = true;
+        originalOnEvent(event);
+      };
       try {
         await runTurn(live, {
           ...input,
@@ -274,13 +286,14 @@ export async function compactClaudeContext(
           text: "/compact",
           attachments: [],
         });
-        if (!live.compactionConfirmed) {
+        if (!live.compactionConfirmed && !turnErrored) {
           throw new Error("Claude Code did not confirm context compaction");
         }
       } catch (error) {
         if (live.cancelled) return;
         throw error;
       } finally {
+        live.onEvent = originalOnEvent;
         live.manualCompaction = false;
       }
     });
@@ -739,7 +752,9 @@ function handleLine(sessionId: string, live: Live, line: string): void {
     return;
   }
   if (type === "rate_limit_event") {
-    live.usageLimit = usageLimitFromRateLimitEvent(rec);
+    if (!isSubagentMessage(rec)) {
+      live.usageLimit = usageLimitFromRateLimitEvent(rec);
+    }
     return;
   }
   if (type === "system") {
@@ -817,7 +832,7 @@ function handleStreamEvent(live: Live, rec: Record<string, unknown>): void {
       ...(isAgentToolName(tool.name) && stringField(tool.input, "model")
         ? { agentModel: stringField(tool.input, "model") }
         : {}),
-      status: "pending",
+      status: isAgentToolName(tool.name) ? "in_progress" : "pending",
       detail: summarizeToolRequest(tool.name, parsed),
       preview: previewFromTool(tool.name, parsed),
     });
@@ -1354,7 +1369,7 @@ function handleToolProgress(live: Live, rec: Record<string, unknown>): void {
   });
   // Progress names the call in flight. That is a step in the run, not the
   // result of it, so it goes to the panel rather than onto the Agent row.
-  if (progress.toolName) {
+  if (progress.toolName && progress.toolUseId !== tool.id) {
     live.onEvent({
       type: "agent.step",
       callId: tool.id,
@@ -1802,9 +1817,13 @@ function launchOptions(
   const settings: ClaudeCliSettings = {};
   if (input.modelSettings?.thinking === "true") {
     settings.alwaysThinkingEnabled = true;
+  } else if (input.modelSettings?.thinking === "false") {
+    settings.alwaysThinkingEnabled = false;
   }
   if (input.modelSettings?.fast === "true") {
     settings.fastMode = true;
+  } else if (input.modelSettings?.fast === "false") {
+    settings.fastMode = false;
   }
   if (isClaudeUltracodeEffort(effortRaw)) {
     settings.ultracode = true;

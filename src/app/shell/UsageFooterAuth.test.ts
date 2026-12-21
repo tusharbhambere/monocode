@@ -9,6 +9,7 @@ const auth = vi.hoisted(() => ({
 }));
 const rateLimitsFetch = vi.hoisted(() => ({
   consumeCodexRateLimitResetCredit: vi.fn(),
+  fetchAntigravityRateLimits: vi.fn(),
   fetchClaudeRateLimits: vi.fn(),
   fetchCodexRateLimits: vi.fn(),
 }));
@@ -45,6 +46,7 @@ beforeEach(() => {
   );
   auth.loginHarness.mockReset();
   rateLimitsFetch.consumeCodexRateLimitResetCredit.mockReset();
+  rateLimitsFetch.fetchAntigravityRateLimits.mockReset();
   rateLimitsFetch.fetchClaudeRateLimits.mockReset();
   rateLimitsFetch.fetchCodexRateLimits.mockReset();
   clearCachedRateLimits();
@@ -209,5 +211,104 @@ describe("UsageFooter provider authentication", () => {
     await vi.waitFor(() =>
       expect(auth.loginHarness).toHaveBeenCalledWith("codex"),
     );
+  });
+
+  it("loads and refreshes Antigravity 5-hour and weekly usage", async () => {
+    const now = Date.now();
+    rateLimitsFetch.fetchAntigravityRateLimits
+      .mockResolvedValueOnce({
+        ...connectedLimits("antigravity"),
+        session: {
+          usedPercent: 12,
+          windowMinutes: 300,
+          resetsAt: now + 2 * 3_600_000,
+        },
+        weekly: {
+          usedPercent: 34,
+          windowMinutes: 10_080,
+          resetsAt: now + 3 * 86_400_000,
+        },
+      })
+      .mockResolvedValueOnce({
+        ...connectedLimits("antigravity"),
+        session: {
+          usedPercent: 15,
+          windowMinutes: 300,
+          resetsAt: now + 2 * 3_600_000,
+        },
+        weekly: {
+          usedPercent: 35,
+          windowMinutes: 10_080,
+          resetsAt: now + 3 * 86_400_000,
+        },
+      });
+
+    await act(async () => {
+      root.render(
+        createElement(UsageFooter, {
+          providers: ["antigravity"],
+          session: { id: "agy-1", harness: "antigravity" },
+        }),
+      );
+    });
+
+    await vi.waitFor(() => {
+      expect(rateLimitsFetch.fetchAntigravityRateLimits).toHaveBeenCalledTimes(1);
+      expect(container.textContent).toContain("12%");
+      expect(container.textContent).toContain("34%");
+    });
+
+    act(() => button("Antigravity usage details").click());
+    const dialog = document.querySelector('[role="dialog"]');
+    expect(dialog?.textContent).toContain("Antigravity usage");
+    expect(dialog?.textContent).toContain("5-hour limit");
+    expect(dialog?.textContent).toContain("Weekly limit");
+
+    await act(async () => {
+      button("Refresh usage").click();
+    });
+    await vi.waitFor(() => {
+      expect(rateLimitsFetch.fetchAntigravityRateLimits).toHaveBeenCalledTimes(2);
+      expect(container.textContent).toContain("15%");
+      expect(container.textContent).toContain("35%");
+    });
+  });
+
+  it("offers in-app sign-in when Antigravity is not signed in", async () => {
+    auth.loginHarness.mockResolvedValueOnce(undefined);
+    rateLimitsFetch.fetchAntigravityRateLimits
+      .mockResolvedValueOnce({
+        provider: "antigravity",
+        session: null,
+        weekly: null,
+        monthly: null,
+        resetCredits: null,
+        updatedAt: Date.now(),
+        error: "Antigravity not signed in. Run `agy` once in Terminal to sign in.",
+        status: "unavailable",
+      })
+      .mockResolvedValueOnce(connectedLimits("antigravity"));
+
+    await act(async () => {
+      root.render(
+        createElement(UsageFooter, {
+          providers: ["antigravity"],
+          session: { id: "agy-2", harness: "antigravity" },
+        }),
+      );
+    });
+
+    await vi.waitFor(() =>
+      expect(container.textContent).toContain("not connected"),
+    );
+    act(() => button("Antigravity usage details").click());
+    const dialog = document.querySelector('[role="dialog"]');
+    expect(dialog?.textContent).toContain("Sign in to Antigravity");
+
+    await act(async () => button("Sign in to Antigravity").click());
+    await vi.waitFor(() => {
+      expect(auth.loginHarness).toHaveBeenCalledWith("antigravity");
+      expect(rateLimitsFetch.fetchAntigravityRateLimits).toHaveBeenCalledTimes(2);
+    });
   });
 });

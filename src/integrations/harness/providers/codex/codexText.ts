@@ -20,7 +20,7 @@ import { JsonRpcClient, type JsonRpcId } from "../../core/jsonRpc";
 import { prepareCodexMonoContext } from "./codexStore";
 import type { TextPromptInput } from "../../core/registry";
 
-import { mergeStream, streamTextDelta } from "../../core/streamText";
+import { snapshotRemainder, streamTextDelta } from "../../core/streamText";
 
 const TEXT_CHILD_ID = "monocode-codex-text";
 const INIT_TIMEOUT_MS = 60_000;
@@ -43,6 +43,7 @@ type LiveText = {
   collecting: boolean;
   output: string;
   closed: boolean;
+  activeTurnId: string | null;
   turnDone: (() => void) | null;
   turnFailed: ((error: Error) => void) | null;
   onEvent?: (event: HarnessEvent) => void;
@@ -127,16 +128,24 @@ async function promptOnLive(input: TextPromptInput): Promise<string> {
   const session = await ensureLive(input);
   input.signal?.throwIfAborted();
   session.output = "";
+  session.activeTurnId = null;
   session.collecting = true;
   session.onEvent = input.onEvent;
   const timeoutMs = input.timeoutMs ?? REQUEST_TIMEOUT_MS;
+  const interruptActive = () => {
+    if (!session.activeTurnId) return Promise.resolve();
+    return session.rpc
+      .request("turn/interrupt", {
+        threadId: session.threadId,
+        turnId: session.activeTurnId,
+      })
+      .catch(() => undefined);
+  };
   let abortHandler: (() => void) | undefined;
   const abortPromise = input.signal
     ? new Promise<void>((_, reject) => {
         abortHandler = () => {
-          void session.rpc
-            .request("turn/interrupt", { threadId: session.threadId })
-            .catch(() => undefined);
+          void interruptActive();
           reject(new Error("By-the-way request cancelled"));
         };
         input.signal!.addEventListener("abort", abortHandler, { once: true });
@@ -150,37 +159,45 @@ async function promptOnLive(input: TextPromptInput): Promise<string> {
       session.turnFailed = reject;
     });
 
-    const turnStart = session.rpc.request(
-      "turn/start",
-      buildTurnStartParams({
-        threadId: session.threadId,
-        runtimeMode: TEXT_RUNTIME_MODE,
-        prompt: input.prompt,
-        model: session.model || undefined,
-        effort: session.effort,
-        serviceTier: session.serviceTier,
-        intent: input.intent,
-      }),
-      timeoutMs,
-    );
+    const turnStart = session.rpc
+      .request<{ turn?: { id?: string } }>(
+        "turn/start",
+        buildTurnStartParams({
+          threadId: session.threadId,
+          runtimeMode: TEXT_RUNTIME_MODE,
+          prompt: input.prompt,
+          model: session.model || undefined,
+          effort: session.effort,
+          serviceTier: session.serviceTier,
+          intent: input.intent,
+        }),
+        timeoutMs,
+      )
+      .then((started) => {
+        const id = started?.turn?.id;
+        if (id && !session.activeTurnId) session.activeTurnId = id;
+      });
     await Promise.race([turnStart, ...(abortPromise ? [abortPromise] : [])]);
 
-    await Promise.race([
-      turnPromise,
-      new Promise<void>((_, reject) => {
-        setTimeout(
-          () => reject(new Error("Codex text generation timed out")),
-          timeoutMs,
-        );
-      }),
-      ...(abortPromise ? [abortPromise] : []),
-    ]);
+    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        turnPromise,
+        new Promise<void>((_, reject) => {
+          timeoutHandle = setTimeout(
+            () => reject(new Error("Codex text generation timed out")),
+            timeoutMs,
+          );
+        }),
+        ...(abortPromise ? [abortPromise] : []),
+      ]);
+    } finally {
+      if (timeoutHandle !== undefined) clearTimeout(timeoutHandle);
+    }
 
     return session.output;
   } catch (error) {
-    await session.rpc
-      .request("turn/interrupt", { threadId: session.threadId })
-      .catch(() => undefined);
+    await interruptActive();
     if (session.closed) await dropLive();
     throw error;
   } finally {
@@ -188,6 +205,7 @@ async function promptOnLive(input: TextPromptInput): Promise<string> {
       input.signal.removeEventListener("abort", abortHandler);
     }
     session.collecting = false;
+    session.activeTurnId = null;
     session.turnDone = null;
     session.turnFailed = null;
     await dropLive();
@@ -319,6 +337,7 @@ async function startLive(
     collecting: false,
     output: "",
     closed: false,
+    activeTurnId: null,
     turnDone: null,
     turnFailed: null,
   };
@@ -464,13 +483,24 @@ function handleNotification(
   method: string,
   params: unknown,
 ): void {
+  const rec = asRecord(params);
+  const threadId = stringField(rec, "threadId") ?? stringField(rec, "thread_id");
+  if (session && threadId && session.threadId && threadId !== session.threadId) {
+    return;
+  }
   if (!session || !session.collecting) {
-    if (session && method === "turn/completed") {
+    if (session && (method === "turn/completed" || method === "turn/aborted")) {
+      session.activeTurnId = null;
       session.turnDone?.();
       session.turnDone = null;
       session.turnFailed = null;
     }
     return;
+  }
+
+  if (method === "turn/started") {
+    const turnId = stringField(asRecord(rec?.turn), "id");
+    if (turnId) session.activeTurnId = turnId;
   }
 
   const mapped = mapCodexNotification(method, params);
@@ -479,18 +509,46 @@ function handleNotification(
   }
 
   if (method === "item/agentMessage/delta") {
-    const delta = streamTextDelta(asRecord(params)?.delta);
-    if (delta) session.output = mergeStream(session.output, delta);
+    const delta = streamTextDelta(rec?.delta);
+    if (delta) session.output += delta;
     return;
   }
 
-  if (method === "turn/completed") {
-    const turn = asRecord(asRecord(params)?.turn);
-    const status = stringField(turn, "status") ?? "completed";
+  if (method === "item/completed") {
+    const item = asRecord(rec?.item);
+    if (stringField(item, "type") === "agentMessage") {
+      const text = streamTextDelta(item?.text);
+      const extra = snapshotRemainder(session.output, text);
+      if (extra) session.output += extra;
+    }
+    return;
+  }
+
+  if (method === "error" && rec?.willRetry !== true) {
+    const err = asRecord(rec?.error);
+    const message = stringField(err, "message") ?? "Codex stream error";
+    session.activeTurnId = null;
+    session.turnFailed?.(new Error(message));
+    session.turnDone = null;
+    session.turnFailed = null;
+    return;
+  }
+
+  if (method === "turn/completed" || method === "turn/aborted") {
+    const turn = asRecord(rec?.turn);
+    const status = stringField(turn, "status") ?? (method === "turn/aborted" ? "interrupted" : "completed");
+    session.activeTurnId = null;
     if (status === "failed") {
       const message =
         stringField(asRecord(turn?.error), "message") ?? "Codex turn failed";
       session.turnFailed?.(new Error(message));
+    } else if (
+      method === "turn/aborted" ||
+      status === "interrupted" ||
+      status === "cancelled" ||
+      status === "canceled"
+    ) {
+      session.turnFailed?.(new Error("Codex text generation was interrupted"));
     } else {
       session.turnDone?.();
     }
@@ -505,6 +563,12 @@ async function handleServerRequest(
   method: string,
   _params: unknown,
 ): Promise<void> {
+  if (method === "currentTime/read") {
+    await rpc
+      .respond(id, { currentTimeAt: Math.floor(Date.now() / 1000) })
+      .catch(() => undefined);
+    return;
+  }
   if (
     method === "item/commandExecution/requestApproval" ||
     method === "item/fileChange/requestApproval"
@@ -516,5 +580,20 @@ async function handleServerRequest(
     await rpc.respond(id, { permissions: {} }).catch(() => undefined);
     return;
   }
-  await rpc.respond(id, {}).catch(() => undefined);
+  if (method === "item/tool/requestUserInput") {
+    await rpc.respond(id, { answers: {} }).catch(() => undefined);
+    return;
+  }
+  if (method === "mcpServer/elicitation/request") {
+    await rpc
+      .respond(id, { action: "cancel", content: null, _meta: null })
+      .catch(() => undefined);
+    return;
+  }
+  await rpc
+    .respondError(id, {
+      code: -32601,
+      message: `Unsupported method: ${method}`,
+    })
+    .catch(() => undefined);
 }

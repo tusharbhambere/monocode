@@ -175,7 +175,9 @@ export function resolveClaudeApiModelId(
   model: string,
   context?: string | null,
 ): string {
-  if (context === "1m") return `${model}[1m]`;
+  if (context === "1m" && !model.toLowerCase().endsWith("[1m]")) {
+    return `${model}[1m]`;
+  }
   return model;
 }
 
@@ -250,6 +252,8 @@ export function buildClaudeSpawnArgs(input: {
   includePartialMessages?: boolean;
   maxTurns?: number;
   isolated?: boolean;
+  allowAccountSwitch?: boolean;
+  forwardSubagentText?: boolean;
 }): string[] {
   const args = [
     "--output-format",
@@ -264,6 +268,9 @@ export function buildClaudeSpawnArgs(input: {
   if (input.includePartialMessages !== false) {
     args.push("--include-partial-messages");
   }
+  if (input.forwardSubagentText) {
+    args.push("--print", "--forward-subagent-text");
+  }
   // Isolated spawns are MonoCode's own helper calls (titles, summaries); the
   // user's hooks have no business firing there. Interactive sessions inherit
   // whatever the caller decided so `~/.claude` hooks keep working.
@@ -272,6 +279,7 @@ export function buildClaudeSpawnArgs(input: {
     ...(input.isolated ? { disableAllHooks: true } : {}),
   };
   if (input.isolated) {
+    args.push("--tools", "");
     args.push("--no-session-persistence");
     args.push("--strict-mcp-config");
     args.push("--mcp-config", JSON.stringify({ mcpServers: {} }));
@@ -282,15 +290,24 @@ export function buildClaudeSpawnArgs(input: {
   }
   if (input.model) args.push("--model", input.model);
   if (input.effort) args.push("--effort", input.effort);
-  if (input.permissionMode) {
-    args.push("--permission-mode", input.permissionMode);
+  const permissionMode =
+    input.permissionMode ?? (input.isolated ? "dontAsk" : undefined);
+  if (permissionMode) {
+    args.push("--permission-mode", permissionMode);
   }
-  if (input.permissionMode === "bypassPermissions") {
+  if (permissionMode === "bypassPermissions") {
     args.push("--allow-dangerously-skip-permissions");
   }
-  if (input.resume) args.push("--resume", input.resume);
+  if (input.resume) {
+    args.push("--resume", input.resume);
+    if (input.allowAccountSwitch) {
+      if (!args.includes("--print")) args.push("--print");
+      args.push("--allow-account-switch");
+    }
+  }
   if (input.sessionId) args.push("--session-id", input.sessionId);
-  if (input.maxTurns) args.push("--max-turns", String(input.maxTurns));
+  const maxTurns = input.maxTurns ?? (input.isolated ? 1 : undefined);
+  if (maxTurns) args.push("--max-turns", String(maxTurns));
   return args;
 }
 
@@ -482,7 +499,9 @@ export function turnStatusFromResult(rec: Record<string, unknown>): {
   error?: string;
 } {
   const subtype = stringField(rec, "subtype") ?? "";
-  if (subtype === "success") return { status: "completed" };
+  if (subtype === "success" && rec.is_error !== true) {
+    return { status: "completed" };
+  }
   const errors = Array.isArray(rec.errors)
     ? rec.errors.filter((item): item is string => typeof item === "string")
     : [];
@@ -496,8 +515,10 @@ export function turnStatusFromResult(rec: Record<string, unknown>): {
     return { status: "interrupted" };
   }
   if (joined.includes("cancel")) return { status: "cancelled" };
-  const error = errors.find((item) => !item.startsWith("[ede_diagnostic]"));
-  return { status: "failed", error: error ?? "Claude turn failed." };
+  const error =
+    errors.find((item) => !item.startsWith("[ede_diagnostic]")) ??
+    (rec.is_error === true ? stringField(rec, "result")?.trim() : undefined);
+  return { status: "failed", error: error || "Claude turn failed." };
 }
 
 /**

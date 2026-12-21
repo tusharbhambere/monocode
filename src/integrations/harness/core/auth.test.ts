@@ -39,6 +39,7 @@ describe("harness login", () => {
     expect(harnessLoginArgs("cursor")).toEqual(["login"]);
     expect(harnessLoginArgs("grok")).toEqual(["login", "--oauth"]);
     expect(harnessLoginArgs("fx")).toEqual(["login", "vercel"]);
+    expect(harnessLoginArgs("antigravity")).toEqual(["login"]);
     expect(supportsHarnessLogin("opencode")).toBe(false);
     expect(supportsHarnessLogin("pi")).toBe(false);
     expect(supportsHarnessLogin("omp")).toBe(false);

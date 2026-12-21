@@ -599,6 +599,7 @@ import {
   withUsageLimitAccount,
 } from "../features/sessions/model/usageLimit";
 import {
+  fetchAntigravityRateLimits,
   fetchClaudeRateLimits,
   fetchCodexRateLimits,
 } from "../features/providers/model/rateLimitsFetch";
@@ -2363,7 +2364,8 @@ function Workspace({
       usageSource?.harness === "claude" ||
       usageSource?.harness === "codex" ||
       usageSource?.harness === "opencode" ||
-      usageSource?.harness === "devin"
+      usageSource?.harness === "devin" ||
+      usageSource?.harness === "antigravity"
     ) {
       return [usageSource.harness];
     }
@@ -10386,7 +10388,9 @@ function Workspace({
           ? fetchClaudeRateLimits
           : session.harness === "codex"
             ? fetchCodexRateLimits
-            : undefined;
+            : session.harness === "antigravity"
+              ? fetchAntigravityRateLimits
+              : undefined;
       if (!fetchLimits) continue;
       usageResetLookups.current.add(limit);
       void fetchLimits(session.providerAccountId).then((limits) => {

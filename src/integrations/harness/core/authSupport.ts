@@ -14,6 +14,7 @@ const LOGIN_ARGS: Partial<Record<HarnessId, readonly string[]>> = {
   // leaving `fx login` waiting on a TTY-only provider picker.
   fx: ["login", "vercel"],
   devin: ["auth", "login"],
+  antigravity: ["login"],
 };
 
 export function supportsHarnessLogin(harness: HarnessId): boolean {

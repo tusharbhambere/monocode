@@ -319,6 +319,8 @@ impl DaemonState {
     }
 
     fn from_connection(conn: Connection, config: DaemonConfig) -> Result<Self, String> {
+        conn.pragma_update(None, "foreign_keys", "ON")
+            .map_err(|e| e.to_string())?;
         conn.pragma_update(None, "journal_mode", "WAL")
             .map_err(|e| e.to_string())?;
         ensure_shared_schema(&conn)?;
@@ -538,8 +540,8 @@ async fn handle_connection(stream: TcpStream, state: Arc<DaemonState>) -> Result
     let scope = auth_scope
         .lock()
         .ok()
-        .and_then(|g| g.clone())
-        .unwrap_or(AuthScope::Master);
+        .and_then(|mut g| g.take())
+        .ok_or_else(|| "Missing authenticated WebSocket scope".to_string())?;
 
     let (mut sink, mut source) = ws.split();
     let mut events_rx = state.events.subscribe();

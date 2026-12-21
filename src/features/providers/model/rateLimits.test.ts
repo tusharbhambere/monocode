@@ -12,6 +12,7 @@ import {
   parseClaudeOAuthUsage,
   parseCodexRateLimits,
   formatExtraUsageBalance,
+  parseAntigravityUsage,
   parseDevinUsage,
   parseOpencodeGoUsage,
   parseResetTimestamp,
@@ -43,6 +44,53 @@ describe("parseDevinUsage", () => {
     expect(limits.session).toBeNull();
     expect(limits.weekly).toEqual({ usedPercent: 20, windowMinutes: 10_080, resetsAt: null });
     expect(limits.extraUsageBalance).toBeNull();
+  });
+});
+
+describe("parseAntigravityUsage", () => {
+  it("turns remaining 5-hour and weekly quota into used windows", () => {
+    const limits = parseAntigravityUsage({
+      sessionRemainingPercent: 96.9,
+      sessionResetsAt: "2026-12-21T22:16:19Z",
+      weeklyRemainingPercent: 99.2,
+      weeklyResetsAt: "2026-12-28T06:05:46Z",
+    });
+    expect(limits).toMatchObject({
+      provider: "antigravity",
+      status: "ok",
+      session: {
+        usedPercent: expect.closeTo(3.1, 4),
+        windowMinutes: 300,
+        resetsAt: Date.parse("2026-12-21T22:16:19Z"),
+      },
+      weekly: {
+        usedPercent: expect.closeTo(0.8, 4),
+        windowMinutes: 10_080,
+        resetsAt: Date.parse("2026-12-28T06:05:46Z"),
+      },
+      monthly: null,
+    });
+  });
+
+  it("omits missing windows and clamps out-of-range percents", () => {
+    const limits = parseAntigravityUsage({
+      sessionRemainingPercent: null,
+      weeklyRemainingPercent: 120,
+      weeklyResetsAt: null,
+      monthlyRemainingPercent: -5,
+      monthlyResetsAt: null,
+    });
+    expect(limits.session).toBeNull();
+    expect(limits.weekly).toEqual({
+      usedPercent: 0,
+      windowMinutes: 10_080,
+      resetsAt: null,
+    });
+    expect(limits.monthly).toEqual({
+      usedPercent: 100,
+      windowMinutes: 43_200,
+      resetsAt: null,
+    });
   });
 });
 

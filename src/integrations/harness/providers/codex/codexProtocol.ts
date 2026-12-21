@@ -1024,21 +1024,30 @@ function mapCollabAgentToolCall(
   const fallbackTitle =
     tool === "spawnAgent"
       ? "Spawn subagent"
-      : tool === "sendInput"
+      : tool === "sendInput" || tool === "sendMessage"
         ? "Message subagent"
-        : tool === "resumeAgent"
-          ? "Resume subagent"
-          : tool === "wait"
-            ? receivers.length > 1
-              ? `Wait for ${receivers.length} subagents`
-              : "Wait for subagent"
-            : tool === "closeAgent"
-              ? "Close subagent"
-              : "Subagent";
+        : tool === "followupTask"
+          ? "Follow up with subagent"
+          : tool === "resumeAgent"
+            ? "Resume subagent"
+            : tool === "interruptAgent"
+              ? "Interrupt subagent"
+              : tool === "listAgents"
+                ? "List subagents"
+                : tool === "wait"
+                  ? receivers.length > 1
+                    ? `Wait for ${receivers.length} subagents`
+                    : "Wait for subagent"
+                  : tool === "closeAgent"
+                    ? "Close subagent"
+                    : "Subagent";
   // A spawn's brief is the only name the agent gets. Its first line is what
   // the model wrote the run for, so "Spawn subagent" is a last resort.
   const brief = agentBrief(item);
-  const title = tool === "spawnAgent" && brief ? brief : fallbackTitle;
+  const title =
+    (tool === "spawnAgent" || tool === "resumeAgent") && brief
+      ? brief
+      : fallbackTitle;
   const detail = collabAgentFailureDetail(item);
   const failed = stringField(item, "status") === "failed" || !!detail;
   // Spawning or resuming an agent is that agent's row. Waiting on one,
@@ -1087,7 +1096,12 @@ const FAILED_AGENT_STATES = new Set([
   "failed",
   "notfound",
   "not_found",
+]);
+
+const CANCELLED_AGENT_STATES = new Set([
   "interrupted",
+  "cancelled",
+  "canceled",
 ]);
 
 /**
@@ -1107,7 +1121,11 @@ export function codexSubagentStates(
     return [
       {
         threadId,
-        status: FAILED_AGENT_STATES.has(status) ? "failed" : "completed",
+        status: FAILED_AGENT_STATES.has(status)
+          ? "failed"
+          : CANCELLED_AGENT_STATES.has(status)
+            ? "cancelled"
+            : "completed",
         ...(message ? { message } : {}),
       },
     ];

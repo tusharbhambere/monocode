@@ -106,6 +106,7 @@ impl ReplayRing {
 
 struct LivePtySession {
     cwd: String,
+    pid: Option<u32>,
     cols: Mutex<u16>,
     rows: Mutex<u16>,
     master: Mutex<Box<dyn MasterPty + Send>>,
@@ -208,8 +209,10 @@ impl DaemonPtyHost {
             .map_err(|e| format!("Failed to take PTY writer: {e}"))?;
 
         let replay = Arc::new(Mutex::new(ReplayRing::default()));
+        let pid = child.process_id();
         let session = Arc::new(LivePtySession {
             cwd: params.cwd.clone(),
+            pid,
             cols: Mutex::new(cols),
             rows: Mutex::new(rows),
             master: Mutex::new(pair.master),
@@ -365,11 +368,12 @@ impl DaemonPtyHost {
 }
 
 fn kill_pty_session(session: &LivePtySession) {
-    let mut child = session.child.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(pid) = child.process_id() {
+    if let Some(pid) = session.pid {
         #[cfg(unix)]
-        unsafe {
-            libc::kill(-(pid as i32), libc::SIGKILL);
+        if pid > 1 && pid <= i32::MAX as u32 {
+            unsafe {
+                libc::kill(-(pid as i32), libc::SIGKILL);
+            }
         }
         #[cfg(windows)]
         {
@@ -381,8 +385,10 @@ fn kill_pty_session(session: &LivePtySession) {
                 .status();
         }
     }
-    let _ = child.kill();
-    let _ = child.wait();
+    if let Ok(mut child) = session.child.try_lock() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
 }
 
 impl Drop for DaemonPtyHost {

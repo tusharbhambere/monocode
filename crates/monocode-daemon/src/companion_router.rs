@@ -671,8 +671,19 @@ fn headless_project_file(state: &Arc<DaemonState>, params: &Value) -> Result<Val
         .ok_or((-32602, "Missing path".to_string()))?;
     let base = validate_registered_project(state, project_id)?;
     let target = safe_project_path(&base, Some(rel))?;
-    let bytes = std::fs::read(&target).map_err(|e| (-32000, e.to_string()))?;
-    if bytes.len() > 256 * 1024 {
+    const MAX_PREVIEW_BYTES: usize = 256 * 1024;
+    let metadata = std::fs::metadata(&target).map_err(|e| (-32000, e.to_string()))?;
+    if metadata.len() > MAX_PREVIEW_BYTES as u64 {
+        return Err((-32000, "File too large to preview headless.".to_string()));
+    }
+    let file = std::fs::File::open(&target).map_err(|e| (-32000, e.to_string()))?;
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(
+        &mut std::io::Read::take(file, MAX_PREVIEW_BYTES as u64 + 1),
+        &mut bytes,
+    )
+    .map_err(|e| (-32000, e.to_string()))?;
+    if bytes.len() > MAX_PREVIEW_BYTES {
         return Err((-32000, "File too large to preview headless.".to_string()));
     }
     let text = String::from_utf8(bytes)

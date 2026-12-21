@@ -394,10 +394,18 @@ impl Protocol {
                 if let Some((wire, kind, request, question, text)) = self.async_answers.remove(id) {
                     if let Some(error) = v.get("error").filter(|e| !e.is_null()) {
                         let message = codex_error(error, "Could not send your answer to Codex");
-                        self.questions
-                            .insert(question.id.clone(), (wire, kind, request, question.clone()));
-                        self.visible_question = Some(question.id.clone());
-                        return Ok(vec![Event::Status(message), Event::Question(question)]);
+                        if request["turnId"].as_str() == self.active_turn.as_deref() {
+                            self.questions.insert(
+                                question.id.clone(),
+                                (wire, kind, request, question.clone()),
+                            );
+                            self.visible_question = Some(question.id.clone());
+                            return Ok(vec![Event::Status(message), Event::Question(question)]);
+                        }
+                        return Ok(vec![
+                            Event::Status(message),
+                            Event::QuestionResolved(question.id),
+                        ]);
                     }
                     return Ok(vec![
                         Event::QuestionAnswered(text),
@@ -567,6 +575,9 @@ impl Protocol {
                         if let Some(model) = &self.request.model {
                             params["model"] = model.clone().into();
                         }
+                        if self.request.settings.fast {
+                            params["serviceTier"] = "fast".into();
+                        }
                         if let Some(tier) = self
                             .request
                             .settings
@@ -656,6 +667,13 @@ impl Protocol {
                 let p = &v["params"];
                 match v["method"].as_str().unwrap_or("") {
                     "thread/tokenUsage/updated" => {
+                        let usage_turn = p["turnId"].as_str();
+                        if usage_turn.is_some()
+                            && self.active_turn.is_some()
+                            && usage_turn != self.active_turn.as_deref()
+                        {
+                            return Ok(events);
+                        }
                         let usage = &p["tokenUsage"];
                         events.push(Event::Context {
                             used: usage["last"]["totalTokens"].as_u64(),
@@ -727,29 +745,35 @@ impl Protocol {
                     }
                     "turn/completed" | "turn/aborted" => {
                         let status = p["turn"]["status"].as_str().unwrap_or("completed");
-                        if status == "failed" {
-                            return Err(codex_error(&p["turn"]["error"], "Codex turn failed"));
-                        }
                         let interrupted =
                             matches!(status, "interrupted" | "cancelled" | "canceled")
                                 || v["method"] == "turn/aborted";
+                        let failed = status == "failed";
                         for item in p["turn"]["items"].as_array().into_iter().flatten() {
-                            if interrupted && item["type"] == "contextCompaction" {
-                                // An aborted turn can include its unfinished
+                            if (interrupted || failed) && item["type"] == "contextCompaction" {
+                                // An aborted or failed turn can include its unfinished
                                 // compaction item in the final snapshot.
                                 continue;
                             }
                             self.codex_tool(item, true, &mut events);
                         }
-                        if interrupted {
+                        if interrupted || failed {
+                            let target_state = if failed {
+                                ToolState::Failed
+                            } else {
+                                ToolState::Cancelled
+                            };
                             for tool in self
                                 .tools
                                 .values_mut()
                                 .filter(|tool| tool.state == ToolState::Running)
                             {
-                                tool.state = ToolState::Cancelled;
+                                tool.state = target_state.clone();
                                 events.push(Event::Tool(tool.clone()));
                             }
+                        }
+                        if failed {
+                            return Err(codex_error(&p["turn"]["error"], "Codex turn failed"));
                         }
                         events.push(Event::Done);
                         self.done = true;
@@ -805,8 +829,14 @@ impl Protocol {
                 }
             }
             Kind::Claude => {
-                if let Some(id) = v["session_id"].as_str() {
-                    events.push(Event::SessionId(id.into()));
+                let is_hook = v["type"] == "system"
+                    && v["subtype"]
+                        .as_str()
+                        .is_some_and(|s| s.starts_with("hook_"));
+                if !is_hook && v["parent_tool_use_id"].is_null() {
+                    if let Some(id) = v["session_id"].as_str() {
+                        events.push(Event::SessionId(id.into()));
+                    }
                 }
                 if let Some(model) = v["model"].as_str().filter(|_| v["type"] == "system") {
                     events.push(Event::Model(model.into()));
@@ -941,7 +971,23 @@ impl Protocol {
                                     } else {
                                         ToolState::Completed
                                     };
+                                    let is_agent = tool.agent_mut().is_some();
+                                    let agent_ids = tool
+                                        .agent_mut()
+                                        .map(|run| run.ids.clone())
+                                        .unwrap_or_default();
                                     events.push(Event::Tool(tool.clone()));
+                                    if is_agent {
+                                        for task_id in agent_ids {
+                                            if !self
+                                                .activities
+                                                .claude_background
+                                                .contains_key(&task_id)
+                                            {
+                                                self.activities.claude_pending.remove(&task_id);
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1102,17 +1148,10 @@ impl Protocol {
             );
         }
         let file_change = kind.contains("fileChange") || kind == "applyPatchApproval";
-        let permissions = kind.contains("permissions");
         if self.request.settings.access == AccessMode::FullAccess
             || (self.request.kind == Kind::Codex
                 && self.request.settings.access == AccessMode::AutoAcceptEdits
                 && file_change)
-            || (self.request.kind == Kind::Codex
-                && permissions
-                && matches!(
-                    self.request.settings.access,
-                    AccessMode::Auto | AccessMode::AutoAcceptEdits
-                ))
         {
             return self.respond(
                 Control {
@@ -1540,6 +1579,8 @@ fn run_operation(
             }
             if settings.thinking == Some(true) {
                 config["alwaysThinkingEnabled"] = true.into();
+            } else if settings.thinking == Some(false) {
+                config["alwaysThinkingEnabled"] = false.into();
             }
             if let Some(effort) = settings.effort.as_deref().filter(|e| *e != "ultrathink") {
                 let effort = if effort == "ultracode" {

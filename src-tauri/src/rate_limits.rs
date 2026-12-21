@@ -77,7 +77,11 @@ fn fetch_opencode_go_usage_sync() -> Result<OpencodeGoUsageFetch, String> {
             Some("OpenCode Go not connected".into()),
         ));
     };
-    let agent = ureq::AgentBuilder::new().timeout(HTTP_TIMEOUT).build();
+    let agent = ureq::AgentBuilder::new()
+        .timeout(HTTP_TIMEOUT)
+        .https_only(true)
+        .redirects(0)
+        .build();
     let result = agent
         .get(OPENCODE_GO_USAGE_URL)
         .set("Authorization", &format!("Bearer {api_key}"))
@@ -398,7 +402,11 @@ fn renews_on_next_message() -> ClaudeUsageFetch {
 }
 
 fn fetch_usage_with_token(token: &str) -> ClaudeUsageFetch {
-    let agent = ureq::AgentBuilder::new().timeout(HTTP_TIMEOUT).build();
+    let agent = ureq::AgentBuilder::new()
+        .timeout(HTTP_TIMEOUT)
+        .https_only(true)
+        .redirects(0)
+        .build();
     let result = agent
         .get(OAUTH_USAGE_URL)
         .set("Authorization", &format!("Bearer {token}"))
@@ -576,8 +584,12 @@ fn claude_keychain_service(config_dir: Option<&std::path::Path>) -> String {
     // the first eight lowercase hex characters as its Keychain service suffix.
     let selector: String = config_dir.to_string_lossy().nfc().collect();
     let digest = Sha256::digest(selector.as_bytes());
-    let suffix = format!("{digest:x}");
-    format!("{LEGACY_KEYCHAIN_SERVICE}-{}", &suffix[..8])
+    let mut suffix = String::with_capacity(8);
+    for byte in &digest[..4] {
+        use std::fmt::Write;
+        let _ = write!(&mut suffix, "{byte:02x}");
+    }
+    format!("{LEGACY_KEYCHAIN_SERVICE}-{suffix}")
 }
 
 #[cfg(target_os = "macos")]
@@ -679,29 +691,36 @@ fn run_with_timeout(cmd: &mut std::process::Command, timeout: Duration) -> Optio
     use std::io::Read;
     use std::time::Instant;
     let mut child = cmd.spawn().ok()?;
+    let stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut out = String::new();
+        let _ = stdout.take(1024 * 1024).read_to_string(&mut out);
+        out
+    });
     let started = Instant::now();
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
                 if !status.success() {
+                    let _ = reader.join();
                     return None;
                 }
-                let mut stdout = child.stdout.take()?;
-                let mut out = String::new();
-                stdout.read_to_string(&mut out).ok()?;
-                let trimmed = out.trim();
-                if trimmed.is_empty() {
-                    return None;
-                }
-                return Some(trimmed.to_string());
+                let out = reader.join().ok()?;
+                return Some(out.trim().to_string());
             }
             Ok(None) if started.elapsed() > timeout => {
                 let _ = child.kill();
                 let _ = child.wait();
+                let _ = reader.join();
                 return None;
             }
-            Ok(None) => std::thread::sleep(Duration::from_millis(40)),
-            Err(_) => return None,
+            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader.join();
+                return None;
+            }
         }
     }
 }

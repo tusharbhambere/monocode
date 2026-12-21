@@ -15,6 +15,31 @@ describe.each(providers)("$id ACP protocol", ({ id, protocol, mode, blocks, mode
     for (const runtimeMode of RUNTIME_MODES) expect(mode(runtimeMode, true)).toBe(plan);
   });
 
+  it("maps runtime modes onto the modes agy acp advertises", () => {
+    const agyModes = ["default", "accept-edits", "auto", "plan"];
+    expect(RUNTIME_MODES.map((runtimeMode) => mode(runtimeMode, false, agyModes)))
+      .toEqual(["default", "accept-edits", "default", "auto"]);
+    for (const runtimeMode of RUNTIME_MODES) {
+      expect(mode(runtimeMode, true, agyModes)).toBe("plan");
+    }
+    // Never send an id the server did not advertise.
+    expect(mode("full-access", false, ["default"])).toBe("default");
+    expect(mode("full-access", false, ["default", "yolo", "auto"])).toBe("yolo");
+  });
+
+  it("reads advertised mode ids from modes or the mode config option", () => {
+    expect(antigravity.availableModeIds({
+      modes: { availableModes: [{ id: "default" }, { id: "plan" }] },
+    })).toEqual(["default", "plan"]);
+    expect(antigravity.availableModeIds({
+      configOptions: [{
+        id: "mode", category: "mode", type: "select", currentValue: "default",
+        options: [{ value: "default" }, { value: "auto" }],
+      }],
+    })).toEqual(["default", "auto"]);
+    expect(antigravity.availableModeIds({})).toEqual([]);
+  });
+
   it("delivers image-only prompts and leaves attachments enabled", () => {
     const image = {
       id: "image", name: "image.png", kind: "image", mimeType: "image/png",

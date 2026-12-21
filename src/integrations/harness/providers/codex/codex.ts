@@ -191,7 +191,10 @@ export async function sendCodexTurn(input: SendTurnInput): Promise<void> {
     cancelledThreads.delete(input.sessionId);
     throw error;
   }
-  if (cancelledThreads.delete(input.sessionId)) return;
+  if (cancelledThreads.delete(input.sessionId)) {
+    void stopCodexSession(input.sessionId);
+    return;
+  }
 
   live.onEvent = input.onEvent;
   live.turns = live.turns
@@ -224,7 +227,10 @@ export async function compactCodexContext(
     cancelledThreads.delete(input.sessionId);
     throw error;
   }
-  if (cancelledThreads.delete(input.sessionId)) return;
+  if (cancelledThreads.delete(input.sessionId)) {
+    void stopCodexSession(input.sessionId);
+    return;
+  }
 
   live.onEvent = input.onEvent;
   live.turns = live.turns
@@ -256,7 +262,10 @@ export async function rewindCodexLastTurn(
     cancelledThreads.delete(input.sessionId);
     throw error;
   }
-  if (cancelledThreads.delete(input.sessionId)) return { submitted: false };
+  if (cancelledThreads.delete(input.sessionId)) {
+    void stopCodexSession(input.sessionId);
+    return { submitted: false };
+  }
 
   live.onEvent = input.onEvent;
   await live.turns;
@@ -457,38 +466,51 @@ export async function cancelCodexTurn(sessionId: string): Promise<void> {
   clearGoalWait(live);
   // Stop means stop: an active goal would otherwise start the next turn.
   const goalEvents: HarnessEvent[] = [];
-  if (goalContinues(live)) {
-    const paused = await live.rpc
-      .request<{ goal?: unknown }>("thread/goal/set", {
-        threadId: live.threadId,
-        origin: "user",
-        status: "paused",
-      })
-      .then((response) => codexGoalFromValue(response.goal))
-      .catch(() => null);
-    if (paused) {
-      live.goal = paused;
-      goalEvents.push({
-        type: "status",
-        key: CODEX_GOAL_STATUS_KEY,
-        text: formatCodexGoal(paused),
-      });
-    }
-  }
+  const pauseGoal = goalContinues(live)
+    ? live.rpc
+        .request<{ goal?: unknown }>(
+          "thread/goal/set",
+          {
+            threadId: live.threadId,
+            origin: "user",
+            status: "paused",
+          },
+          5_000,
+        )
+        .then((response) => codexGoalFromValue(response.goal))
+        .catch(() => null)
+    : null;
   const turnId = live.activeTurnId;
-  if (turnId) {
-    await live.rpc
-      .request("turn/interrupt", {
-        threadId: live.threadId,
-        turnId,
-      })
-      .catch(() => undefined);
+  const interruptTurn = turnId
+    ? live.rpc
+        .request(
+          "turn/interrupt",
+          {
+            threadId: live.threadId,
+            turnId,
+          },
+          5_000,
+        )
+        .catch(() => undefined)
+    : null;
+  const [paused] = await Promise.all([pauseGoal, interruptTurn]);
+  if (paused) {
+    live.goal = paused;
+    goalEvents.push({
+      type: "status",
+      key: CODEX_GOAL_STATUS_KEY,
+      text: formatCodexGoal(paused),
+    });
   }
-  finishActiveTurn(live, [
-    { type: "message.completed" },
-    { type: "reasoning.completed" },
-    ...goalEvents,
-  ]);
+  finishActiveTurn(
+    live,
+    [
+      { type: "message.completed" },
+      { type: "reasoning.completed" },
+      ...goalEvents,
+    ],
+    "interrupted",
+  );
 }
 
 export async function stopCodexSession(sessionId: string): Promise<void> {
@@ -756,15 +778,9 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
           "thread/resume",
           {
             threadId: resume.threadId,
+            excludeTurns: true,
             ...params,
-            ...(storeConfig
-              ? {
-                  config: {
-                    ...storeConfig,
-                    ...(params.config as Record<string, unknown> | undefined),
-                  },
-                }
-              : {}),
+            ...(storeConfig ? { config: { ...storeConfig } } : {}),
           },
         );
         threadId = opened.thread?.id ?? resume.threadId;
@@ -791,14 +807,7 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
         "thread/start",
         {
           ...params,
-          ...(storeConfig
-            ? {
-                config: {
-                  ...storeConfig,
-                  ...(params.config as Record<string, unknown> | undefined),
-                },
-              }
-            : {}),
+          ...(storeConfig ? { config: { ...storeConfig } } : {}),
           ...(ephemeral ? { ephemeral: true } : {}),
         },
       );
@@ -1032,6 +1041,7 @@ async function requestGoalCommand(
       const response = await live.rpc.request<{ goal?: unknown }>(
         "thread/goal/get",
         { threadId: live.threadId },
+        15_000,
       );
       live.goal = codexGoalFromValue(response.goal);
       showGoal();
@@ -1041,6 +1051,7 @@ async function requestGoalCommand(
       const response = await live.rpc.request<{ cleared?: boolean }>(
         "thread/goal/clear",
         { threadId: live.threadId, origin: "user" },
+        15_000,
       );
       live.goal = null;
       live.onEvent({
@@ -1048,6 +1059,7 @@ async function requestGoalCommand(
         key: CODEX_GOAL_STATUS_KEY,
         text: response.cleared ? "Goal cleared" : "No goal is currently set.",
       });
+      if (live.goalWait) resolveGoalTurn(live);
       return;
     }
     default:
@@ -1069,10 +1081,11 @@ async function requestGoalCommand(
     const response = await live.rpc.request<{ goal?: unknown }>(
       "thread/goal/set",
       { threadId: live.threadId, origin: "user", ...params },
+      15_000,
     );
     const goal = codexGoalFromValue(response.goal);
     // A goal/updated notification may already carry a newer snapshot.
-    if (!live.goal || !goal || goal.updatedAt >= live.goal.updatedAt) {
+    if (!live.goal || !goal || goal.updatedAt > live.goal.updatedAt) {
       live.goal = goal;
     }
   } finally {
@@ -1154,6 +1167,7 @@ function handleNotification(
   // subagent — mirror it onto the row that spawned them.
   const threadId =
     stringField(rec, "threadId") ??
+    stringField(rec, "thread_id") ??
     (method === "thread/started"
       ? stringField(asRecord(rec?.thread), "id")
       : undefined);
@@ -1469,11 +1483,13 @@ function handleSubagentNotification(
   if (callId) {
     return emitSubagentSteps(live, callId, method, params);
   }
-  if (!live.activeTurnId) return;
+  if (!live.activeTurnId && !live.turnDone) return;
   if (
     method !== "item/started" &&
     method !== "item/completed" &&
-    method !== "thread/started"
+    method !== "thread/started" &&
+    method !== "turn/completed" &&
+    method !== "turn/aborted"
   )
     return;
   const backlog = live.pendingSubagent.get(threadId) ?? [];
@@ -1546,14 +1562,22 @@ function settleSubagentRows(
  * A turn cannot end with an agent still working. Codex does not always report
  * a closing state for every child, and a row left running would hop forever.
  */
-function closeOpenAgentRows(live: Live): void {
+function closeOpenAgentRows(live: Live, turnStatus?: string): void {
+  const status =
+    turnStatus === "failed"
+      ? "failed"
+      : turnStatus === "interrupted" ||
+          turnStatus === "cancelled" ||
+          turnStatus === "canceled"
+        ? "cancelled"
+        : "completed";
   for (const [callId, title] of live.openAgentRows) {
     live.onEvent({
       type: "tool.updated",
       callId,
       title,
       kind: "agent",
-      status: "completed",
+      status,
     });
   }
   live.openAgentRows.clear();
@@ -1591,7 +1615,7 @@ function finishActiveTurn(
   status?: string,
 ): void {
   clearServerRequests(live);
-  closeOpenAgentRows(live);
+  closeOpenAgentRows(live, status);
   live.turnEndPending = false;
   live.turnGeneration += 1;
   live.activeTurnId = null;
@@ -1783,7 +1807,7 @@ async function handleServerRequest(
       });
       return;
     }
-    if (live.runtimeMode === "supervised") {
+    if (live.runtimeMode === "supervised" || live.runtimeMode === "auto-accept-edits") {
       const pending = waitApproval(live, uiId, id, mapped.kind, threadId);
       live.onEvent(mapped.event);
       const decision = await pending;
@@ -1804,7 +1828,7 @@ async function handleServerRequest(
       }
       return;
     }
-    // auto / auto-accept: grant requested permissions for the turn.
+    // auto: grant requested permissions for the turn.
     const rec = asRecord(params);
     await live.rpc.respond(id, {
       scope: "turn",

@@ -56,8 +56,19 @@ export async function discoverCodexModels(
   const rpc = new JsonRpcClient(
     probeId,
     {
-      onRequest: (id) => {
-        void rpc.respond(id, {}).catch(() => undefined);
+      onRequest: (id, method) => {
+        if (method === "currentTime/read") {
+          void rpc
+            .respond(id, { currentTimeAt: Math.floor(Date.now() / 1000) })
+            .catch(() => undefined);
+          return;
+        }
+        void rpc
+          .respondError(id, {
+            code: -32601,
+            message: `Unsupported method: ${method}`,
+          })
+          .catch(() => undefined);
       },
     },
     { includeJsonrpc: false, label: "codex-probe" },
@@ -121,19 +132,27 @@ export async function discoverCodexModels(
 async function listAllModels(rpc: JsonRpcClient): Promise<AgentModel[]> {
   const models: AgentModel[] = [];
   const rows: unknown[] = [];
+  const seenCursors = new Set<string>();
   let cursor: string | null | undefined;
   do {
     const response = await rpc.request<{
       data?: unknown[];
       nextCursor?: string | null;
-    }>("model/list", cursor ? { cursor } : {}, REQUEST_TIMEOUT_MS);
+    }>(
+      "model/list",
+      cursor ? { cursor, limit: 100 } : { limit: 100 },
+      REQUEST_TIMEOUT_MS,
+    );
     const page = Array.isArray(response.data) ? response.data : [];
     rows.push(...page);
     for (const row of page) {
       const model = parseModel(row);
       if (model) models.push(model);
     }
-    cursor = response.nextCursor ?? null;
+    const next = response.nextCursor ?? null;
+    if (next && seenCursors.has(next)) break;
+    if (next) seenCursors.add(next);
+    cursor = next;
   } while (cursor);
 
   return orderDefaultFirst(uniqueByNative(models), rows);

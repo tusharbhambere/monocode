@@ -14,8 +14,19 @@ import {
   supportsAccountProfiles,
 } from "./providerAccounts";
 
+const platform = vi.hoisted(() => ({ isMac: false }));
+vi.mock("../../../platform/tauri/platform", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("../../../platform/tauri/platform")
+  >()),
+  get IS_MAC() {
+    return platform.isMac;
+  },
+}));
+
 beforeEach(() => {
   localStorage.clear();
+  platform.isMac = false;
 });
 
 describe("provider accounts", () => {
@@ -44,6 +55,54 @@ describe("provider accounts", () => {
     ]);
     expect(renameProviderAccount("devin", "default", "Personal")?.label).toBe("Personal");
     expect(providerAccountLabel("devin", "default")).toBe("Personal");
+  });
+
+  it("stores named Antigravity profiles on macOS", () => {
+    platform.isMac = true;
+    expect(supportsAccountProfiles("antigravity")).toBe(true);
+    saveProviderAccount({
+      id: "account-work",
+      provider: "antigravity",
+      label: "Work",
+    });
+    expect(providerAccounts("antigravity")).toEqual([
+      {
+        id: DEFAULT_PROVIDER_ACCOUNT_ID,
+        provider: "antigravity",
+        label: "Default account",
+        isDefault: true,
+      },
+      { id: "account-work", provider: "antigravity", label: "Work" },
+    ]);
+    expect(providerAccounts("codex").map((account) => account.id)).toEqual([
+      DEFAULT_PROVIDER_ACCOUNT_ID,
+    ]);
+    expect(removeProviderAccount("antigravity", "account-work")).toBe(true);
+    expect(providerAccountExists("antigravity", "account-work")).toBe(false);
+  });
+
+  it("lists Antigravity with only its CLI login off macOS and refuses named profiles", () => {
+    expect(supportsAccountProfiles("antigravity")).toBe(false);
+    saveProviderAccount({
+      id: "account-work",
+      provider: "antigravity",
+      label: "Work",
+    });
+    localStorage.setItem(
+      "monocode.providerAccounts.v1",
+      JSON.stringify({
+        antigravity: [
+          { id: "account-old", provider: "antigravity", label: "Old" },
+        ],
+      }),
+    );
+    expect(
+      providerAccounts("antigravity").map((account) => account.id),
+    ).toEqual([DEFAULT_PROVIDER_ACCOUNT_ID]);
+    expect(
+      renameProviderAccount("antigravity", "default", "Personal")?.label,
+    ).toBe("Personal");
+    expect(providerAccountLabel("antigravity", "default")).toBe("Personal");
   });
 
   it("stores named profiles separately per provider", () => {

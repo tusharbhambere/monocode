@@ -29,7 +29,7 @@ import {
 } from "./claudeProtocol";
 import type { TurnIntent } from "../../../../features/sessions/model/session";
 import type { HarnessEvent } from "../../core/types";
-import { mergeStream } from "../../core/streamText";
+import { snapshotRemainder } from "../../core/streamText";
 
 const TEXT_CHILD_ID = "monocode-claude-text";
 const INIT_TIMEOUT_MS = 8_000;
@@ -201,16 +201,21 @@ async function promptOnLive(input: {
       ),
     );
 
-    await Promise.race([
-      turnPromise,
-      new Promise<void>((_, reject) => {
-        setTimeout(
-          () => reject(new Error("Claude text generation timed out")),
-          timeoutMs,
-        );
-      }),
-      ...(abortPromise ? [abortPromise] : []),
-    ]);
+    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        turnPromise,
+        new Promise<void>((_, reject) => {
+          timeoutHandle = setTimeout(
+            () => reject(new Error("Claude text generation timed out")),
+            timeoutMs,
+          );
+        }),
+        ...(abortPromise ? [abortPromise] : []),
+      ]);
+    } finally {
+      if (timeoutHandle !== undefined) clearTimeout(timeoutHandle);
+    }
 
     const output = session.output.trim();
     if (!output) throw new Error("Claude returned empty output.");
@@ -346,7 +351,8 @@ function handleLine(session: LiveText, line: string): void {
   if (!session.collecting) return;
   if (type === "assistant") {
     const snapshot = assistantTextBlocks(rec).join("");
-    if (snapshot) session.output = mergeStream(session.output, snapshot);
+    const extra = snapshotRemainder(session.output, snapshot);
+    if (extra) session.output += extra;
     return;
   }
   if (type === "stream_event") {
@@ -372,7 +378,7 @@ function handleStreamEvent(
   const delta = streamDeltaFromEvent(rec);
   if (delta) {
     if (delta.kind === "assistant") {
-      session.output = mergeStream(session.output, delta.text);
+      session.output += delta.text;
       session.onEvent?.({ type: "message.delta", text: delta.text });
     } else {
       session.onEvent?.({ type: "reasoning.delta", text: delta.text });

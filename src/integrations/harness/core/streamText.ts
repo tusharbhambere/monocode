@@ -23,11 +23,30 @@ export function joinStreamText(existing: string, incoming: string): string {
   if (
     existing.length > incoming.length &&
     existing.startsWith(incoming) &&
-    existing.slice(incoming.length).trim() === ""
+    isWhitespaceRange(existing, incoming.length)
   ) {
     return existing;
   }
   return existing + incoming;
+}
+
+function isWhitespaceRange(text: string, start: number): boolean {
+  for (let i = start; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (
+      code !== 32 &&
+      code !== 10 &&
+      code !== 13 &&
+      code !== 9 &&
+      code !== 11 &&
+      code !== 12 &&
+      code < 128
+    ) {
+      return false;
+    }
+    if (code >= 128 && text[i].trim() !== "") return false;
+  }
+  return true;
 }
 
 /**

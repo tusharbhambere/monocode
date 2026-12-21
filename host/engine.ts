@@ -379,7 +379,14 @@ export class HostEngine {
         try {
           await provider.stop(id);
           this.flush(id);
-          const latest = this.store.session(id);
+          let latest;
+          try {
+            latest = this.store.session(id);
+          } catch {
+            this.live.delete(id);
+            this.running.delete(id);
+            return;
+          }
           if (latest.runId === runId && latest.status === "running")
             this.save(
               this.settled(

@@ -12,7 +12,14 @@ import {
 } from "../../core/preview";
 import { acpAgentInfo } from "../../core/acpSubagents";
 
-export type AntigravityModeId = "default" | "auto_edit" | "yolo";
+/** Legacy `agy_acp_server.par` ids plus the `agy acp` (1.6+) ids. */
+export type AntigravityModeId =
+  | "default"
+  | "auto_edit"
+  | "yolo"
+  | "accept-edits"
+  | "auto"
+  | "plan";
 
 export type AntigravityPermissionRequest = {
   title: string;
@@ -49,12 +56,46 @@ export function antigravitySpawnCwd(binary: string, fallback: string): string {
 export function antigravityModeId(
   runtimeMode: RuntimeMode,
   planning = false,
+  available: readonly string[] = [],
 ): AntigravityModeId {
-  // No native plan mode. Use default and deny non-read permissions on the client.
-  if (planning) return "default";
-  if (runtimeMode === "full-access") return "yolo";
-  if (runtimeMode === "auto-accept-edits") return "auto_edit";
-  return "default";
+  // Servers that advertise no modes get the legacy `.par` ids. `agy acp`
+  // rejects those ("Unknown mode: yolo"), so pick from what it advertises.
+  if (available.length === 0) {
+    // The legacy server has no plan mode; non-read permissions are denied on
+    // the client instead.
+    if (planning) return "default";
+    if (runtimeMode === "full-access") return "yolo";
+    if (runtimeMode === "auto-accept-edits") return "auto_edit";
+    return "default";
+  }
+  const pick = (...ids: AntigravityModeId[]) =>
+    ids.find((id) => available.includes(id)) ??
+    (available.includes("default")
+      ? "default"
+      : ((available[0] as AntigravityModeId | undefined) ?? "default"));
+  if (planning) return pick("plan");
+  // Full access without a yolo mode: "auto" still asks before irreversible
+  // actions, and those requests are auto-approved on the client.
+  if (runtimeMode === "full-access") return pick("yolo", "auto");
+  if (runtimeMode === "auto-accept-edits") return pick("auto_edit", "accept-edits");
+  return pick("default");
+}
+
+/** Mode ids a session/new, resume or load result advertises. */
+export function availableModeIds(setup: unknown): string[] {
+  const rec = asRecord(setup);
+  const modes = asRecord(rec?.modes);
+  const listed = Array.isArray(modes?.availableModes)
+    ? modes.availableModes.flatMap((mode) => {
+      const id = stringField(asRecord(mode) ?? {}, "id");
+      return id ? [id] : [];
+    })
+    : [];
+  if (listed.length > 0) return listed;
+  const option = readConfigOptions(rec?.configOptions).find(
+    (item) => item.category === "mode" || item.id === "mode",
+  );
+  return option?.choices ?? [];
 }
 
 export function autoPermissionOption(

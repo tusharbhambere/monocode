@@ -15,7 +15,10 @@ pub(super) fn custom_models(config: &Value) -> Result<Option<Vec<Model>>, String
     let name = provider["name"].as_str().unwrap_or(provider_id);
     let mut url = url::Url::parse(base_url)
         .map_err(|_| format!("{name} has an invalid model provider URL"))?;
-    url.set_path(&format!("{}/models", url.path().trim_end_matches('/')));
+    let trimmed_path = url.path().trim_end_matches('/');
+    if !trimmed_path.ends_with("/models") {
+        url.set_path(&format!("{trimmed_path}/models"));
+    }
     for (key, value) in provider["query_params"].as_object().into_iter().flatten() {
         if let Some(value) = value.as_str() {
             url.query_pairs_mut().append_pair(key, value);
@@ -122,6 +125,11 @@ fn add_gateway_aliases(models: &mut Vec<Model>, catalog: &Value, selected: Optio
         let mut model = base.clone();
         model.id = alias.id;
         model.name = alias.name;
+        if alias.default {
+            for existing in models.iter_mut() {
+                existing.default = false;
+            }
+        }
         model.default = alias.default;
         model.tiers = alias.tiers;
         models.push(model);

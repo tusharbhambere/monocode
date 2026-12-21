@@ -1,3 +1,4 @@
+import { joinStreamText } from "./streamText";
 import type { HarnessEvent } from "./types";
 import { isFailedStatus } from "../../../features/sessions/model/transcriptActivity";
 import {
@@ -31,6 +32,15 @@ export class AcpSubagents {
         if (event.type !== "tool.started" && event.type !== "tool.updated")
           return [event];
         this.tools.add(event.callId);
+        if (
+          event.type === "tool.updated" &&
+          event.status &&
+          event.status !== "in_progress" &&
+          event.status !== "pending" &&
+          event.status !== "running"
+        ) {
+          this.prose.delete(event.callId);
+        }
         const backlog = this.pending.get(event.callId) ?? [];
         this.pending.delete(event.callId);
         return [event, ...backlog];
@@ -58,6 +68,13 @@ export class AcpSubagents {
             : {}),
           preview: event.preview,
         });
+        const nested = this.pending.get(event.callId);
+        if (nested) {
+          this.pending.delete(event.callId);
+          for (const step of nested) {
+            output.push({ ...step, callId: parent });
+          }
+        }
       } else if (
         event.type === "message.delta" ||
         event.type === "reasoning.delta"
@@ -70,10 +87,11 @@ export class AcpSubagents {
         const type =
           update?.sessionUpdate ?? update?.session_update ?? update?.type;
         const snapshot = type === "agent_message" || type === "agent_thought";
-        prose.text = (snapshot ? event.text : prose.text + event.text).slice(
-          0,
-          2_000,
-        );
+        const merged = (
+          snapshot ? event.text : joinStreamText(prose.text, event.text)
+        ).slice(0, 2_000);
+        if (merged === prose.text) continue;
+        prose.text = merged;
         this.prose.set(parent, prose);
         output.push({
           type: "agent.step",

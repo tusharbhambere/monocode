@@ -1,6 +1,11 @@
 import { asRecord } from "../../../integrations/harness/providers/codex/codexProtocol";
 
-export type RateLimitProvider = "claude" | "codex" | "opencode" | "devin";
+export type RateLimitProvider =
+  | "claude"
+  | "codex"
+  | "opencode"
+  | "devin"
+  | "antigravity";
 
 export type RateLimitStatus =
   "idle" | "fetching" | "ok" | "error" | "unavailable";
@@ -369,6 +374,56 @@ export function parseDevinUsage(usage: DevinUsage): ProviderRateLimits {
       usage.extraUsageBalanceMicros == null || !Number.isFinite(usage.extraUsageBalanceMicros)
         ? null
         : usage.extraUsageBalanceMicros / 1_000_000,
+    updatedAt: Date.now(),
+    error: null,
+    status: "ok",
+  };
+}
+
+/** What the `fetch_antigravity_usage` command reads from `agy usage --json`. */
+export type AntigravityUsage = {
+  sessionRemainingPercent?: number | null;
+  sessionResetsAt?: string | number | null;
+  weeklyRemainingPercent?: number | null;
+  weeklyResetsAt?: string | number | null;
+  monthlyRemainingPercent?: number | null;
+  monthlyResetsAt?: string | number | null;
+};
+
+/** `agy usage --json` reports remaining quota; MonoCode meters show the share used. */
+export function parseAntigravityUsage(
+  usage: AntigravityUsage,
+): ProviderRateLimits {
+  const window = (
+    remaining: number | null | undefined,
+    resetsAt: string | number | null | undefined,
+    windowMinutes: number,
+  ): RateLimitWindow | null =>
+    remaining == null || !Number.isFinite(remaining)
+      ? null
+      : {
+          usedPercent: clampUsedPercent(100 - remaining),
+          windowMinutes,
+          resetsAt: parseResetTimestamp(resetsAt),
+        };
+  return {
+    provider: "antigravity",
+    session: window(
+      usage.sessionRemainingPercent,
+      usage.sessionResetsAt,
+      SESSION_WINDOW_MINUTES,
+    ),
+    weekly: window(
+      usage.weeklyRemainingPercent,
+      usage.weeklyResetsAt,
+      WEEKLY_WINDOW_MINUTES,
+    ),
+    monthly: window(
+      usage.monthlyRemainingPercent,
+      usage.monthlyResetsAt,
+      MONTHLY_WINDOW_MINUTES,
+    ),
+    resetCredits: null,
     updatedAt: Date.now(),
     error: null,
     status: "ok",

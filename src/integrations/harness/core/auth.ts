@@ -41,6 +41,7 @@ const LOGIN_RESOLVERS: Partial<
   grok: () => child.resolveGrokBinary(),
   fx: () => child.resolveFxBinary(),
   devin: () => child.resolveDevinBinary(),
+  antigravity: () => child.resolveAntigravityBinary(),
 };
 
 const inflight = new Map<string, Promise<void>>();
@@ -78,6 +79,9 @@ async function runHarnessLogin(
   }
 
   const [{ path }, cwd] = await Promise.all([resolve(), homeDir()]);
+  if (harness === "antigravity" && path.toLowerCase().endsWith(".par")) {
+    throw new Error("Antigravity sign-in requires the agy CLI.");
+  }
   const childId = loginChildId(harness, accountId);
   await child.killChild(childId).catch(() => undefined);
 

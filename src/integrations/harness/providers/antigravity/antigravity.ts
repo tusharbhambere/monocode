@@ -1,4 +1,9 @@
 import { nativeModelId } from "../../../../features/sessions/model/models";
+import {
+  DEFAULT_PROVIDER_ACCOUNT_ID,
+  sameProviderAccountId,
+  supportsAccountProfiles,
+} from "../../../../features/providers/model/providerAccounts";
 import { AcpSubagents } from "../../core/acpSubagents";
 import type { RuntimeMode } from "../../../../features/sessions/model/session";
 import { AcpClient, type AcpHandlers } from "../../core/acp";
@@ -15,6 +20,7 @@ import {
   eventsFromAcpUpdate,
   extractModelConfigId,
   antigravityModeId,
+  availableModeIds,
   antigravityPromptBlocks,
   antigravitySpawnCwd,
   permissionOptionId,
@@ -35,6 +41,7 @@ type SessionSetupResult = {
   sessionId?: string;
   session_id?: string;
   configOptions?: unknown;
+  modes?: unknown;
 };
 
 type Live = {
@@ -46,8 +53,12 @@ type Live = {
   acp: AcpClient;
   acpSessionId: string;
   cwd: string;
+  /** Profile the child was spawned under; a different account needs a new child. */
+  providerAccountId: string;
   modelConfigId: string;
   configOptions: SessionConfigOption[];
+  /** Mode ids the session advertised; empty for the legacy `.par` server. */
+  modeIds: string[];
   muteUpdates: boolean;
   cancelled: boolean;
   /** Server state is unknowable after a mid-prompt cancel; recycle before reuse. */
@@ -67,7 +78,16 @@ type Live = {
 type Resume = {
   acpSessionId: string;
   cwd: string;
+  /** Conversations live in the profile's own `~/.gemini`; never resume across. */
+  providerAccountId: string;
 };
+
+/** Profiles exist only where agy can isolate them; elsewhere use the CLI login. */
+function antigravityAccountId(providerAccountId: string | undefined): string {
+  return supportsAccountProfiles("antigravity")
+    ? (providerAccountId ?? DEFAULT_PROVIDER_ACCOUNT_ID)
+    : DEFAULT_PROVIDER_ACCOUNT_ID;
+}
 
 // Bound startup and control requests; a prompt may legitimately run much longer.
 const INIT_TIMEOUT_MS = 12_000;
@@ -289,10 +309,15 @@ export function bindAntigravitySession(
   threadId: string,
   acpSessionId: string,
   cwd: string,
+  providerAccountId?: string,
 ): void {
   const sessionId = acpSessionId.trim();
   if (!threadId || !sessionId || !cwd.trim()) return;
-  resumeByThread.set(threadId, { acpSessionId: sessionId, cwd });
+  resumeByThread.set(threadId, {
+    acpSessionId: sessionId,
+    cwd,
+    providerAccountId: antigravityAccountId(providerAccountId),
+  });
 }
 
 /** Terminal settle for a retired transport: stop the clock and release waits. */
@@ -334,8 +359,10 @@ function noteActivity(live: Live): void {
 async function ensureLive(input: SendTurnInput, recycle: boolean): Promise<Live> {
   const existing = liveByThread.get(input.sessionId);
   if (existing) {
-    if (!recycle) return existing;
-    if (!existing.stale && existing.cwd === input.cwd) return existing;
+    if (!recycle && sameLiveAccount(existing, input)) return existing;
+    if (!existing.stale && existing.cwd === input.cwd && sameLiveAccount(existing, input)) {
+      return existing;
+    }
   }
   return queueLifecycle(input, recycle);
 }
@@ -357,8 +384,9 @@ function queueLifecycle(input: SendTurnInput, recycle: boolean): Promise<Live> {
     }
     let live = liveByThread.get(input.sessionId);
     if (live) {
-      if (!recycle) return live;
-      if (!live.stale && live.cwd === input.cwd) return live;
+      const sameAccount = sameLiveAccount(live, input);
+      if (!recycle && sameAccount) return live;
+      if (!live.stale && live.cwd === input.cwd && sameAccount) return live;
       if (live.cwd !== input.cwd) resumeByThread.delete(input.sessionId);
       await teardownLive(live);
       live = undefined;
@@ -375,10 +403,21 @@ function queueLifecycle(input: SendTurnInput, recycle: boolean): Promise<Live> {
   return next;
 }
 
+function sameLiveAccount(live: Live, input: SendTurnInput): boolean {
+  return sameProviderAccountId(
+    live.providerAccountId,
+    antigravityAccountId(input.providerAccountId),
+  );
+}
+
 async function startLive(input: SendTurnInput, life: number): Promise<Live> {
+  const providerAccountId = antigravityAccountId(input.providerAccountId);
   const resume = resumeByThread.get(input.sessionId);
-  const canLoad = resume != null && resume.cwd === input.cwd;
-  if (resume && resume.cwd !== input.cwd) {
+  const canLoad =
+    resume != null &&
+    resume.cwd === input.cwd &&
+    sameProviderAccountId(resume.providerAccountId, providerAccountId);
+  if (resume && !canLoad) {
     resumeByThread.delete(input.sessionId);
   }
 
@@ -467,7 +506,9 @@ async function startLive(input: SendTurnInput, life: number): Promise<Live> {
       path,
       args,
       antigravitySpawnCwd(path, input.cwd),
-      undefined,
+      providerAccountId === DEFAULT_PROVIDER_ACCOUNT_ID
+        ? undefined
+        : { provider: "antigravity", id: providerAccountId },
       "antigravity",
     );
     if (retired()) throw new Error("Antigravity session stopped during startup");
@@ -555,8 +596,10 @@ async function startLive(input: SendTurnInput, life: number): Promise<Live> {
       acp,
       acpSessionId,
       cwd: input.cwd,
+      providerAccountId,
       modelConfigId: extractModelConfigId(configOptions),
       configOptions,
+      modeIds: availableModeIds(setup),
       muteUpdates: didLoad,
       cancelled: false,
       stale: false,
@@ -573,6 +616,7 @@ async function startLive(input: SendTurnInput, life: number): Promise<Live> {
     resumeByThread.set(input.sessionId, {
       acpSessionId,
       cwd: input.cwd,
+      providerAccountId,
     });
     // Registration ends before the first listener callback: a cancel reentered
     // from onEvent must take the live path, never abortPendingSetup — closing
@@ -633,7 +677,7 @@ async function applyRuntimeMode(
       "session/set_mode",
       {
         sessionId: live.acpSessionId,
-        modeId: antigravityModeId(runtimeMode, planning),
+        modeId: antigravityModeId(runtimeMode, planning, live.modeIds),
       },
       CONTROL_TIMEOUT_MS,
     );
@@ -649,6 +693,14 @@ async function setConfigOption(
   // advertised via configOptions — sending an unadvertised id is a protocol
   // violation the provider may reject or ignore unpredictably.
   if (!current) return;
+  // A select value the session does not list (e.g. a stale startup model id)
+  // is rejected with "Unknown model ID" and would fail the whole turn; keep the
+  // server's current value instead.
+  if (
+    current.type !== "boolean" &&
+    current.choices &&
+    !current.choices.includes(String(value))
+  ) return;
   // Boolean options take the typed {type:"boolean", value:boolean} variant;
   // everything else is a value-id string (the wire default when type absent).
   const isBool = current.type === "boolean";

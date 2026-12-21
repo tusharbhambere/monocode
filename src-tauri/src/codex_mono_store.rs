@@ -372,11 +372,13 @@ fn link_entry(source: &Path, target: &Path) -> Result<(), String> {
 
 fn home_key(home: &Path) -> Result<String, String> {
     let canonical = home.canonicalize().map_err(|e| e.to_string())?;
-    let digest = format!(
-        "{:x}",
-        Sha256::digest(canonical.to_string_lossy().as_bytes())
-    );
-    Ok(digest[..16].to_owned())
+    let digest = Sha256::digest(canonical.to_string_lossy().as_bytes());
+    let mut hex = String::with_capacity(16);
+    for byte in &digest[..8] {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    Ok(hex)
 }
 
 fn read_keyring(service: &str, key: &str) -> Result<Option<String>, String> {
@@ -533,6 +535,7 @@ fn copy_rollouts_with_edges(
     let mut files = Vec::new();
     let mut queue = paths.to_vec();
     let mut index = 0;
+    let mut scanned_count = 0usize;
     while index < queue.len() {
         let path = &queue[index];
         // Compressed Codex rollouts can retain a plain JSONL append tail. Both
@@ -560,7 +563,9 @@ fn copy_rollouts_with_edges(
         // Forks and reverted turns can inherit a prefix from another rollout.
         // Retain those native dependencies as well, without archiving unrelated
         // source threads that merely supplied a fork's initial context.
-        for file in &files {
+        let new_files = &files[scanned_count..];
+        scanned_count = files.len();
+        for file in new_files {
             let canonical = file.canonicalize().map_err(|e| e.to_string())?;
             if !allowed_roots.iter().any(|root| canonical.starts_with(root)) {
                 return Err("The saved thread is outside the selected Codex account".into());
@@ -610,14 +615,18 @@ fn copy_rollouts_with_edges(
     let edge_snapshot = edge_snapshot_path(home, thread_id);
     if !edges.is_empty() {
         let path = edge_snapshot;
-        std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
-        std::fs::write(&path, serde_json::to_vec(edges).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
-        std::fs::File::options()
-            .write(true)
-            .open(&path)
-            .and_then(|f| f.sync_all())
-            .map_err(|e| e.to_string())?;
+        let parent = path.parent().ok_or("Invalid edge snapshot path")?;
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        let tmp = parent.join(format!(".{thread_id}.{}.tmp", uuid::Uuid::new_v4()));
+        let payload = serde_json::to_vec(edges).map_err(|e| e.to_string())?;
+        let mut file = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
+        std::io::Write::write_all(&mut file, &payload).map_err(|e| e.to_string())?;
+        file.sync_all().map_err(|e| e.to_string())?;
+        drop(file);
+        std::fs::rename(&tmp, &path).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            e.to_string()
+        })?;
     } else if edge_snapshot.exists() {
         // A retry must not apply a closure changed in the original meanwhile.
         std::fs::remove_file(edge_snapshot).map_err(|e| e.to_string())?;
@@ -768,6 +777,16 @@ pub(crate) fn apply_agent_edges(path: &Path, edges: Vec<AgentEdge>) -> Result<()
             .map_err(|e| e.to_string())?;
     db.busy_timeout(std::time::Duration::from_secs(5))
         .map_err(|e| e.to_string())?;
+    let has_table: bool = db
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='thread_spawn_edges'",
+            [],
+            |_| Ok(true),
+        )
+        .unwrap_or(false);
+    if !has_table {
+        return Ok(());
+    }
     let tx = db.transaction().map_err(|e| e.to_string())?;
     for edge in edges {
         validate_thread_id(&edge.parent)?;

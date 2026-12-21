@@ -98,15 +98,16 @@ export function applyHarnessEvent(
     case "approval.requested":
       return attachApproval(session, event);
     case "approval.resolved": {
-      const blocks = session.blocks.map((block) =>
-        block.approval?.requestId === event.requestId
-          ? {
-              ...block,
-              approval: { ...block.approval, decided: event.decision },
-            }
-          : block,
-      );
-      return { ...session, blocks };
+      let changed = false;
+      const blocks = session.blocks.map((block) => {
+        if (block.approval?.requestId !== event.requestId) return block;
+        changed = true;
+        return {
+          ...block,
+          approval: { ...block.approval, decided: event.decision },
+        };
+      });
+      return changed ? { ...session, blocks } : session;
     }
     case "question.asked":
       return {
@@ -608,6 +609,21 @@ function failStreaming(session: Session): Session {
         ...(block.tool && open
           ? { tool: { ...block.tool, status: "failed" } }
           : {}),
+        ...(block.agentRun && open
+          ? {
+              agentRun: {
+                ...block.agentRun,
+                steps: block.agentRun.steps.map((step) => {
+                  const status = step.status?.toLowerCase() ?? "";
+                  return status === "in_progress" ||
+                    status === "pending" ||
+                    status === "running"
+                    ? { ...step, status: "failed" }
+                    : step;
+                }),
+              },
+            }
+          : {}),
         ...(block.approval && !block.approval.decided
           ? { approval: { ...block.approval, decided: "cancelled" as const } }
           : {}),
@@ -671,6 +687,47 @@ export function promoteLastAssistantToPlan(
 
 function stopBlockProgress(block: Block): Block {
   let stopped = block.streaming ? { ...block, streaming: false } : block;
+  if (stopped.tool) {
+    const status = stopped.tool.status?.toLowerCase() ?? "";
+    if (
+      status === "in_progress" ||
+      status === "pending" ||
+      status === "running"
+    ) {
+      stopped = {
+        ...stopped,
+        tool: { ...stopped.tool, status: "cancelled" },
+      };
+    }
+  }
+  if (
+    stopped.agentRun?.steps.some((step) => {
+      const status = step.status?.toLowerCase() ?? "";
+      return (
+        status === "in_progress" ||
+        status === "pending" ||
+        status === "running"
+      );
+    })
+  ) {
+    stopped = {
+      ...stopped,
+      agentRun: {
+        ...stopped.agentRun,
+        steps: stopped.agentRun.steps.map((step) => {
+          const status = step.status?.toLowerCase() ?? "";
+          if (
+            status === "in_progress" ||
+            status === "pending" ||
+            status === "running"
+          ) {
+            return { ...step, status: "cancelled" };
+          }
+          return step;
+        }),
+      },
+    };
+  }
   if (stopped.orchestration?.status === "planning") {
     stopped = {
       ...stopped,
@@ -734,9 +791,13 @@ function stampTurnDuration(blocks: Block[], endedAt: number): Block[] {
 function appendStatus(session: Session, text: string): Session {
   const trimmed = text.trim();
   if (!trimmed) return session;
-  const last = [...session.blocks]
-    .reverse()
-    .find((block) => block.role !== "reasoning");
+  let last: Block | undefined;
+  for (let i = session.blocks.length - 1; i >= 0; i -= 1) {
+    if (session.blocks[i].role !== "reasoning") {
+      last = session.blocks[i];
+      break;
+    }
+  }
   if (last?.role === "system" && last.text === trimmed) return session;
   return appendBlock(session, {
     id: crypto.randomUUID(),
@@ -919,10 +980,9 @@ function findToolForApproval(
   event: Extract<HarnessEvent, { type: "approval.requested" }>,
 ): number {
   if (event.callId) {
-    const byId = session.blocks.findIndex(
-      (block) => block.tool?.callId === event.callId,
-    );
-    if (byId >= 0) return byId;
+    for (let i = session.blocks.length - 1; i >= 0; i -= 1) {
+      if (session.blocks[i].tool?.callId === event.callId) return i;
+    }
   }
   const needle = normalizeLabel(event.title);
   const unmatched: number[] = [];
@@ -1115,9 +1175,13 @@ function recordAgentStep(
   session: Session,
   event: Extract<HarnessEvent, { type: "agent.step" }>,
 ): Session {
-  const index = session.blocks.findIndex(
-    (block) => block.tool?.callId === event.callId,
-  );
+  let index = -1;
+  for (let i = session.blocks.length - 1; i >= 0; i -= 1) {
+    if (session.blocks[i].tool?.callId === event.callId) {
+      index = i;
+      break;
+    }
+  }
   if (index < 0) return session;
   const prev = session.blocks[index];
   const text = capAgentStepText(event.text);
@@ -1206,19 +1270,22 @@ function findToolIndex(
   patch: { callId: string; title?: string },
 ): number {
   if (patch.callId) {
-    const byId = session.blocks.findIndex(
-      (block) => block.tool?.callId === patch.callId,
-    );
-    if (byId >= 0) return byId;
+    for (let i = session.blocks.length - 1; i >= 0; i -= 1) {
+      if (session.blocks[i].tool?.callId === patch.callId) return i;
+    }
   }
   const needle = normalizeLabel(patch.title || "");
   if (!needle) return -1;
-  return session.blocks.findIndex((block) => {
+  for (let i = session.blocks.length - 1; i >= 0; i -= 1) {
+    const block = session.blocks[i];
     if (block.role !== "tool" || !block.approval || block.tool?.callId) {
-      return false;
+      continue;
     }
-    return normalizeLabel(block.text || block.tool?.title || "") === needle;
-  });
+    if (normalizeLabel(block.text || block.tool?.title || "") === needle) {
+      return i;
+    }
+  }
+  return -1;
 }
 
 function sealLastStream(blocks: Block[]): Block[] {
@@ -1350,11 +1417,17 @@ function isCallId(value: string): boolean {
 }
 
 function finishRole(session: Session, role: Block["role"]): Session {
-  return {
-    ...session,
-    blocks: session.blocks.flatMap((block) => {
-      if (block.role !== role || !block.streaming) return [block];
-      return isBareProseStream(block) ? [] : [{ ...block, streaming: false }];
-    }),
-  };
+  let changed = false;
+  const blocks: Block[] = [];
+  for (const block of session.blocks) {
+    if (block.role !== role || !block.streaming) {
+      blocks.push(block);
+      continue;
+    }
+    changed = true;
+    if (!isBareProseStream(block)) {
+      blocks.push({ ...block, streaming: false });
+    }
+  }
+  return changed ? { ...session, blocks } : session;
 }

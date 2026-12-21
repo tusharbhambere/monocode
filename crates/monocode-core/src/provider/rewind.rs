@@ -65,6 +65,15 @@ pub fn rewind_last_turn(
     request.settings.account.apply(request.kind, &mut command)?;
     if request.kind == Kind::Codex {
         command.arg("app-server");
+        if let Some(mono) = &request.settings.mono {
+            if let Some(home) = crate::mono::codex_home(&mono.root, &request.settings.account.id)? {
+                let sqlite_home = serde_json::to_string(&home).map_err(|e| e.to_string())?;
+                command
+                    .env("CODEX_HOME", &home)
+                    .env("CODEX_SQLITE_HOME", &home)
+                    .args(["-c", &format!("sqlite_home={sqlite_home}")]);
+            }
+        }
     } else {
         pi::configure(&mut command, &request, false);
     }
@@ -188,10 +197,12 @@ impl Rpc<'_> {
             .map_err(|error| transport_error(error, mutating))?;
         let started = Instant::now();
         loop {
-            let timeout = self
-                .pi
-                .then(|| Duration::from_secs(if method == "get_state" { 45 } else { 15 }));
-            if timeout.is_some_and(|timeout| started.elapsed() > timeout) {
+            let timeout = if self.pi {
+                Duration::from_secs(if method == "get_state" { 45 } else { 15 })
+            } else {
+                Duration::from_secs(30)
+            };
+            if started.elapsed() > timeout {
                 return Err(transport_error(
                     format!("Provider did not confirm {method}; local history was preserved"),
                     mutating,
