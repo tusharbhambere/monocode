@@ -53,6 +53,7 @@ import {
   selectProviderAccount,
   selectedProviderAccountId,
   subscribeProviderAccounts,
+  supportsAccountProfiles,
   type ProviderAccountProvider,
 } from "../../features/providers/model/providerAccounts";
 
@@ -240,18 +241,33 @@ export function UsageChips({
     session?.harness === "codex" && session.providerAccountId
       ? session.providerAccountId
       : selectedProviderAccountId("codex", project);
+  // Antigravity profiles exist only where `agy` credentials can be isolated
+  // (macOS); elsewhere it keeps the CLI's single login.
+  const antigravityProfiles = supportsAccountProfiles("antigravity");
+  const antigravityAccountId =
+    session?.harness === "antigravity" && session.providerAccountId
+      ? session.providerAccountId
+      : selectedProviderAccountId("antigravity", project);
   const claudeAccounts = providerAccounts("claude");
   const codexAccounts = providerAccounts("codex");
+  const antigravityAccounts = providerAccounts("antigravity");
   const claudeAccountAvailable = providerAccountExists(
     "claude",
     claudeAccountId,
   );
   const codexAccountAvailable = providerAccountExists("codex", codexAccountId);
+  const antigravityAccountAvailable = providerAccountExists(
+    "antigravity",
+    antigravityAccountId,
+  );
   const cachedClaude = useCachedRateLimits("claude", claudeAccountId);
   const cachedCodex = useCachedRateLimits("codex", codexAccountId);
   const opencode = useCachedRateLimits("opencode");
   const devin = useCachedRateLimits("devin");
-  const antigravity = useCachedRateLimits("antigravity");
+  const cachedAntigravity = useCachedRateLimits(
+    "antigravity",
+    antigravityAccountId,
+  );
   const claude = claudeAccountAvailable
     ? cachedClaude
     : unavailableRateLimits(
@@ -262,6 +278,12 @@ export function UsageChips({
     ? cachedCodex
     : unavailableRateLimits(
         "codex",
+        "This conversation uses a removed account",
+      );
+  const antigravity = antigravityAccountAvailable
+    ? cachedAntigravity
+    : unavailableRateLimits(
+        "antigravity",
         "This conversation uses a removed account",
       );
 
@@ -280,8 +302,11 @@ export function UsageChips({
       void loadRateLimits("codex", codexAccountId);
     if (wantOpencode) void loadRateLimits("opencode");
     if (wantDevin) void loadRateLimits("devin");
-    if (wantAntigravity) void loadRateLimits("antigravity");
+    if (wantAntigravity && antigravityAccountAvailable)
+      void loadRateLimits("antigravity", antigravityAccountId);
   }, [
+    antigravityAccountAvailable,
+    antigravityAccountId,
     claudeAccountAvailable,
     claudeAccountId,
     codexAccountAvailable,
@@ -303,8 +328,8 @@ export function UsageChips({
       jobs.push(loadRateLimits("codex", codexAccountId, true));
     if (wantOpencode) jobs.push(loadRateLimits("opencode", "default", true));
     if (wantDevin) jobs.push(loadRateLimits("devin", "default", true));
-    if (wantAntigravity)
-      jobs.push(loadRateLimits("antigravity", "default", true));
+    if (wantAntigravity && antigravityAccountAvailable)
+      jobs.push(loadRateLimits("antigravity", antigravityAccountId, true));
     const run = Promise.allSettled(jobs)
       .then(() => undefined)
       .finally(() => {
@@ -314,6 +339,8 @@ export function UsageChips({
     inflight.current = run;
     return run;
   }, [
+    antigravityAccountAvailable,
+    antigravityAccountId,
     claudeAccountAvailable,
     claudeAccountId,
     codexAccountAvailable,
@@ -429,8 +456,8 @@ export function UsageChips({
   );
 
   const reconnectAntigravity = useCallback(
-    () => reconnectProvider("antigravity", "default"),
-    [reconnectProvider],
+    () => reconnectProvider("antigravity", antigravityAccountId),
+    [antigravityAccountId, reconnectProvider],
   );
 
   const selectAccount = useCallback(
@@ -479,6 +506,20 @@ export function UsageChips({
           : undefined,
       }
     : {};
+
+  const antigravityAccountProps =
+    accountPicker && antigravityProfiles
+      ? {
+          accounts: antigravityAccounts,
+          accountId: antigravityAccountId,
+          onSelectAccount: (accountId: string) =>
+            selectAccount("antigravity", accountId),
+          onAddAccount: (label: string) => addAccount("antigravity", label),
+          onManageAccounts: onManageAccounts
+            ? () => onManageAccounts("antigravity")
+            : undefined,
+        }
+      : {};
 
   if (session?.harness === "pi") {
     return (
@@ -532,12 +573,12 @@ export function UsageChips({
         />
       ) : null}
       {wantAntigravity ? (
-        // Antigravity uses the CLI's single login per machine.
         <UsageProviderChip
           limits={antigravity}
           now={now}
           project={project}
           variant={variant}
+          {...antigravityAccountProps}
           onReconnect={reconnectAntigravity}
         />
       ) : null}
