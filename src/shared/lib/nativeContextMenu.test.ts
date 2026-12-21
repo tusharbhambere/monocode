@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   installNativeContextMenuGuard,
+  keepSelectionOnContextMenu,
   shouldHideNativeContextMenu,
   type ContextMenuEventLike,
   type ContextMenuSelection,
@@ -244,5 +245,31 @@ describe("installNativeContextMenuGuard", () => {
       act(() => root.unmount());
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe("keepSelectionOnContextMenu", () => {
+  const selecting = () => {
+    const event = new Event("selectstart", { cancelable: true });
+    window.dispatchEvent(event);
+    return !event.defaultPrevented;
+  };
+
+  it("refuses a selection only until the right-click has been reported", () => {
+    keepSelectionOnContextMenu({ button: 2, ctrlKey: false });
+    expect(selecting()).toBe(false);
+    window.dispatchEvent(new Event("contextmenu"));
+    expect(selecting()).toBe(true);
+  });
+
+  it("recovers when the press ends without a menu", () => {
+    keepSelectionOnContextMenu({ button: 2, ctrlKey: false });
+    window.dispatchEvent(new Event("mouseup"));
+    expect(selecting()).toBe(true);
+  });
+
+  it("leaves an ordinary press free to select text", () => {
+    keepSelectionOnContextMenu({ button: 0, ctrlKey: false });
+    expect(selecting()).toBe(true);
   });
 });

@@ -1,7 +1,17 @@
-import { listProjectFiles, type ProjectFile } from "../../../platform/tauri/fs";
+import {
+  inspectPath,
+  listProjectFiles,
+  type ProjectFile,
+} from "../../../platform/tauri/fs";
 import { subscribeDirsChanged } from "./fileTree";
 import { scorePath, type FuzzyHit } from "../../../shared/lib/fuzzy";
-import { resolveWorkspacePath, slash } from "../../../shared/lib/paths";
+import {
+  displayPath,
+  isEqualOrInside,
+  resolveWorkspacePath,
+  slash,
+  stripSourceLocation,
+} from "../../../shared/lib/paths";
 import { looksLikeProject } from "../../projects/model/recents";
 import {
   normalizeEditorPath,
@@ -46,6 +56,14 @@ export function subscribeProjectFiles(listener: Listener): () => void {
 
 export function peekProjectFiles(cwd: string): ProjectFile[] | null {
   return cache.get(cwd) ?? null;
+}
+
+/**
+ * The last listing of a checkout, even one due a rescan. Someone typing `@`
+ * just after returning to the window gets it at once, not an empty picker.
+ */
+export function lastProjectFiles(cwd: string): ProjectFile[] | null {
+  return cache.get(cwd) ?? listings.get(cwd) ?? null;
 }
 
 export function invalidateProjectFiles(cwd?: string) {
@@ -192,6 +210,8 @@ export function rankProjectFiles(
 
   const scored: RankedFile[] = [];
   for (const file of files) {
+    // Folders are listed for mentions; everything ranked here opens as a file.
+    if (file.isDir) continue;
     const hit = scorePath(query, file.relative, file.name);
     if (!hit) continue;
     const recency = recentRank.get(file.path);
@@ -226,16 +246,41 @@ export async function resolveOpenablePath(
     // direct path and show its own error if that file is unavailable too.
     return direct;
   }
-  if (files.length === 0) return direct;
-
-  const byPath = new Map(
-    files.map((file) => [normalizeEditorPath(file.path), file]),
-  );
   const normalizedDirect = normalizeEditorPath(direct);
-  const exact = byPath.get(normalizedDirect);
+  const exact = files.find(
+    (file) => normalizeEditorPath(file.path) === normalizedDirect,
+  );
   if (exact) return exact.path;
 
+  // The index leaves out ignored output and anything just written. The file
+  // named is still the one to open, not another that shares its name.
+  if (await existsOnDisk(direct)) return direct;
+
   const relHint = relativePathHint(href, cwd, direct);
+  const match = matchIndexedPath(files, cwd, relHint);
+  if (match) return match;
+  try {
+    files = await loadProjectFiles(cwd, true);
+  } catch {
+    return direct;
+  }
+  return matchIndexedPath(files, cwd, relHint) ?? direct;
+}
+
+async function existsOnDisk(path: string): Promise<boolean> {
+  try {
+    return (await inspectPath(path)) != null;
+  } catch {
+    // Not answerable here, as for a connected machine. Fall back to the index.
+    return false;
+  }
+}
+
+function matchIndexedPath(
+  files: ProjectFile[],
+  cwd: string,
+  relHint: string,
+): string | undefined {
   const exactRelative = files.find(
     (file) =>
       file.relative === relHint ||
@@ -247,16 +292,80 @@ export async function resolveOpenablePath(
     (file) =>
       file.relative === relHint ||
       file.relative.endsWith(`/${relHint}`) ||
-      relHint.endsWith(file.relative),
+      relHint.endsWith(`/${file.relative}`),
   );
   if (suffixMatches.length === 1) return suffixMatches[0].path;
 
   const baseName = relHint.split("/").filter(Boolean).pop() ?? relHint;
   const byName = files.filter((file) => file.name === baseName);
-  if (byName.length === 0) return direct;
+  if (byName.length === 0) return undefined;
   if (byName.length === 1) return byName[0].path;
 
   return pickOpenableFile(byName, cwd, relHint).path;
+}
+
+export type LocatedPath = {
+  path: string;
+  /** Unset when the disk could not be asked, as for a connected machine. */
+  isDir?: boolean;
+  missing?: boolean;
+};
+
+/** Where a file or folder named in a reply really is. */
+export async function locateReference(
+  cwd: string | undefined,
+  path: string,
+): Promise<LocatedPath> {
+  const resolved =
+    (cwd && (await resolveOpenablePath(cwd, path).catch(() => undefined))) ||
+    path;
+  try {
+    const info = await inspectPath(resolved);
+    return info
+      ? { path: resolved, isDir: info.isDir }
+      : { path: resolved, missing: true };
+  } catch {
+    return { path: resolved };
+  }
+}
+
+type PathLookup = {
+  byRelative: Map<string, ProjectFile>;
+  byName: Map<string, ProjectFile[]>;
+};
+
+const lookups = new WeakMap<ProjectFile[], PathLookup>();
+
+/**
+ * The listed file or folder a path in a reply names, without waiting on the
+ * disk. An agent working in a nested project shortens its paths, so
+ * `src/ui` also finds `app/src/ui`.
+ */
+export function indexedEntry(
+  cwd: string,
+  path: string,
+): ProjectFile | undefined {
+  // Links must not blink off while the project is rescanned.
+  const files = lastProjectFiles(cwd);
+  if (!files || !isEqualOrInside(path, cwd)) return undefined;
+  let lookup = lookups.get(files);
+  if (!lookup) {
+    lookup = { byRelative: new Map(), byName: new Map() };
+    for (const file of files) {
+      lookup.byRelative.set(file.relative, file);
+      const named = lookup.byName.get(file.name);
+      if (named) named.push(file);
+      else lookup.byName.set(file.name, [file]);
+    }
+    lookups.set(files, lookup);
+  }
+  const relative = displayPath(path, cwd);
+  const exact = lookup.byRelative.get(relative);
+  if (exact) return exact;
+  const nested = lookup.byName
+    .get(relative.slice(relative.lastIndexOf("/") + 1))
+    ?.filter((file) => file.relative.endsWith(`/${relative}`));
+  return nested?.length ? pickOpenableFile(nested, cwd, relative) : undefined;
 }
 
 /** Resolve shortened references while preserving paths selected from file UI. */
@@ -271,7 +380,7 @@ export async function resolveFileOpenRequest(
 
 function relativePathHint(href: string, cwd: string, direct: string): string {
   let value = href.trim().replace(/\\/g, "/");
-  value = value.replace(/(?::\d+(?::\d+)?|#L\d+(?:-L\d+)?)$/, "");
+  value = stripSourceLocation(value);
   if (value.startsWith("file://")) {
     try {
       value = decodeURIComponent(value.slice("file://".length));

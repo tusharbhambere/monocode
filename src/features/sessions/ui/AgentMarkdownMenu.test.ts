@@ -2,10 +2,16 @@
 import { act, createElement, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  invalidateProjectFiles,
+  loadProjectFiles,
+} from "../../files/model/fileIndex";
 import { AgentMarkdown } from "./AgentMarkdown";
 
 const actions = vi.hoisted(() => ({
   copyText: vi.fn(async () => {}),
+  inspectPath: vi.fn(),
+  listProjectFiles: vi.fn(),
   openPathWithDefaultApp: vi.fn(async () => {}),
   openUrl: vi.fn(async () => {}),
   revealPath: vi.fn(async () => {}),
@@ -21,6 +27,8 @@ vi.mock("../../../platform/tauri/clipboard", () => ({
 
 vi.mock("../../../platform/tauri/fs", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../platform/tauri/fs")>()),
+  inspectPath: actions.inspectPath,
+  listProjectFiles: actions.listProjectFiles,
   openPathWithDefaultApp: actions.openPathWithDefaultApp,
   revealPath: actions.revealPath,
 }));
@@ -57,6 +65,14 @@ async function pick(label: string, link = container.querySelector("a")!) {
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.clearAllMocks();
+  invalidateProjectFiles();
+  actions.listProjectFiles.mockResolvedValue([]);
+  actions.inspectPath.mockImplementation(async (path: string) => ({
+    path,
+    name: "",
+    size: 1,
+    isDir: false,
+  }));
   props = {
     text: "[Guide](/repo/docs/guide.md)",
     cwd: "/repo",
@@ -193,8 +209,110 @@ describe("AgentMarkdown file link context menu", () => {
 
     await pick("Open in Default App");
 
-    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain(
       "No application can open this file",
     );
+    // Inside the transcript, its edge fade would hide the message.
+    expect(container.querySelector('[role="alert"]')).toBeNull();
   });
+});
+
+describe("AgentMarkdown shortened paths and folders", () => {
+  const cwd = "/repo";
+  const at = (relative: string, isDir = false) => ({
+    name: relative.slice(relative.lastIndexOf("/") + 1),
+    path: `${cwd}/${relative}`,
+    relative,
+    ...(isDir ? { isDir } : {}),
+  });
+  const entries = [
+    at("app/docs/guide.md"),
+    at("app/docs", true),
+    at("app/my notes", true),
+  ];
+  const shownPath = () =>
+    document.querySelector("[data-file-link-path]")?.textContent;
+  const revealLabel =
+    /Reveal in Finder|Reveal in File Explorer|Open Containing Folder/;
+  const item = (label: string | RegExp) =>
+    Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+    ).find((button) =>
+      typeof label === "string"
+        ? button.textContent === label
+        : label.test(button.textContent ?? ""),
+    );
+  const show = async (text: string) => {
+    props = { text, cwd, onOpenFile: vi.fn() };
+    render();
+    await act(async () => {});
+    return container.querySelector<HTMLElement>("a, code")!;
+  };
+
+  beforeEach(async () => {
+    actions.listProjectFiles.mockResolvedValue(entries);
+    actions.inspectPath.mockImplementation(async (path: string) => {
+      const found = entries.find((entry) => entry.path === path);
+      return found
+        ? { path, name: found.name, size: 1, isDir: !!found.isDir }
+        : null;
+    });
+    await loadProjectFiles(cwd);
+  });
+
+  it.each(["`guide.md`", "`docs/guide.md:4`", "[Guide](docs/guide.md)"])(
+    "names and reveals the real file behind %s",
+    async (text) => {
+      const link = await show(text);
+      expect(link.title).toBe("/repo/app/docs/guide.md");
+      openMenu(link);
+      await act(async () => {});
+      expect(shownPath()).toBe("/repo/app/docs/guide.md");
+      await act(async () => item(revealLabel)!.click());
+      expect(actions.revealPath).toHaveBeenCalledWith(
+        "/repo/app/docs/guide.md",
+      );
+      openMenu(link);
+      await act(async () => {});
+      await act(async () => item("Copy Path")!.click());
+      expect(actions.copyText).toHaveBeenLastCalledWith(
+        "/repo/app/docs/guide.md",
+      );
+    },
+  );
+
+  it.each(["`docs/`", "`app/docs`", "[docs](app/docs)", "`app/my notes`"])(
+    "opens the folder %s in the file manager, not the editor",
+    async (text) => {
+      const link = await show(text);
+      await act(async () => link.click());
+      expect(props.onOpenFile).not.toHaveBeenCalled();
+      expect(actions.openPathWithDefaultApp).toHaveBeenCalledWith(
+        text.includes("notes") ? "/repo/app/my notes" : "/repo/app/docs",
+      );
+      openMenu(link);
+      await act(async () => {});
+      expect(item("Open in MonoCode")).toBeUndefined();
+      expect(item(revealLabel)!.disabled).toBe(false);
+    },
+  );
+
+  it("says a path is missing instead of offering to reveal it", async () => {
+    openMenu(await show("`gone.md`"));
+    await act(async () => {});
+    expect(document.querySelector('[role="menu"]')!.textContent).toContain(
+      "Not found on disk",
+    );
+    expect(item(revealLabel)!.disabled).toBe(true);
+    expect(item("Copy Path")!.disabled).toBe(false);
+  });
+
+  it.each(["`application/json`", "`and/or`", "`/api/users`"])(
+    "leaves %s as plain code",
+    async (text) => {
+      const code = await show(text);
+      expect(code.getAttribute("role")).toBeNull();
+      expect(openMenu(code)).toBeNull();
+    },
+  );
 });

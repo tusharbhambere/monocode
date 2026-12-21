@@ -39,8 +39,8 @@ import {
 import { useFileDrop } from "../hooks/useFileDrop";
 import type { ContextUsage } from "../model/contextUsage";
 import {
+  lastProjectFiles,
   loadProjectFiles,
-  peekProjectFiles,
   recentOpenedFiles,
   subscribeProjectFiles,
 } from "../../files/model/fileIndex";
@@ -48,6 +48,7 @@ import {
   fileMentionParts,
   mentionLabel,
   mentionTokenAt,
+  mergeMentionResults,
   rankMentionFiles,
   replaceMentionToken,
   sharedMentionIndex,
@@ -539,8 +540,9 @@ export function Composer({
   // and pick it up again when shown.
   const fileCwd = enabled ? localCwd : "";
   const [files, setFiles] = useState<ProjectFile[]>(
-    () => peekProjectFiles(fileCwd) ?? [],
+    () => lastProjectFiles(fileCwd) ?? [],
   );
+  const [filesFailed, setFilesFailed] = useState(false);
   const insetLayout = useSyncExternalStore(
     subscribeInsetLayout,
     loadInsetLayout,
@@ -701,8 +703,7 @@ export function Composer({
     const noteHits = notesEnabled
       ? rankNoteFiles(notes, mention?.query ?? "")
       : [];
-    const seen = new Set(noteHits.map((file) => file.path));
-    return [...noteHits, ...fileHits.filter((file) => !seen.has(file.path))];
+    return mergeMentionResults(noteHits, fileHits, mention?.query ?? "");
   }, [executionCwd, files, mention?.query, mentionOpen, notes, notesEnabled]);
 
   const syncHasValue = useCallback(
@@ -937,14 +938,16 @@ export function Composer({
     const apply = (next: ProjectFile[]) => {
       if (!cancelled) setFiles(next);
     };
-    const cached = peekProjectFiles(fileCwd);
-    apply(cached ?? []);
+    apply(lastProjectFiles(fileCwd) ?? []);
+    setFilesFailed(false);
     if (!fileCwd) return;
     void loadProjectFiles(fileCwd, mentionOpen)
       .then(apply)
-      .catch(() => undefined);
+      .catch(() => {
+        if (!cancelled) setFilesFailed(true);
+      });
     const unsub = subscribeProjectFiles(() => {
-      const next = peekProjectFiles(fileCwd);
+      const next = lastProjectFiles(fileCwd);
       if (next) apply(next);
     });
     return () => {
@@ -2139,8 +2142,9 @@ export function Composer({
               query={mention?.query ?? ""}
               active={mentionActive}
               loading={
+                !filesFailed &&
                 looksLikeProject(executionCwd) &&
-                peekProjectFiles(executionCwd) == null
+                lastProjectFiles(executionCwd) == null
               }
               includeNotes={notesEnabled}
               onActive={setMentionActive}

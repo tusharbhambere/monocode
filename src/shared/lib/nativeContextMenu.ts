@@ -1,3 +1,5 @@
+import { IS_MAC } from "../../platform/tauri/platform";
+
 /**
  * Where MonoCode draws no menu of its own, the webview's context menu only
  * offers page commands: Reload, Back, Forward, and Inspect Element in
@@ -124,4 +126,28 @@ export function installNativeContextMenuGuard(
   };
   target.addEventListener("contextmenu", onContextMenu);
   return () => target.removeEventListener("contextmenu", onContextMenu);
+}
+
+/**
+ * On macOS WebKit selects the word under a right-click before it reports the
+ * click. On a file link that leaves part of the path selected, and in a reply
+ * it raises the selected-text toolbar over the link's own menu. Cancelling the
+ * mouse press does not stop it; only refusing the selection does. Put this on
+ * the `mousedown` of anything that draws its own menu.
+ */
+export function keepSelectionOnContextMenu(
+  event: Pick<MouseEvent, "button" | "ctrlKey">,
+  target: Window = window,
+) {
+  if (event.button !== 2 && !(IS_MAC && event.button === 0 && event.ctrlKey))
+    return;
+  const refuse = (selection: Event) => selection.preventDefault();
+  const done = () => {
+    target.removeEventListener("selectstart", refuse, true);
+    target.removeEventListener("contextmenu", done, true);
+    target.removeEventListener("mouseup", done, true);
+  };
+  target.addEventListener("selectstart", refuse, true);
+  target.addEventListener("contextmenu", done, true);
+  target.addEventListener("mouseup", done, true);
 }

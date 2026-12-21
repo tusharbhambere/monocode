@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -631,15 +631,35 @@ pub struct ProjectFile {
     pub(crate) name: String,
     pub(crate) path: String,
     pub(crate) relative: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) is_dir: bool,
 }
 
-/// Workspace files for Quick Open. Prefer `git ls-files` (gitignore-aware,
-/// index-backed); otherwise a bounded walk that never descends into vendor dirs.
+/// Workspace files for Quick Open, then the project's folders for `@` mentions.
+/// Files prefer `git ls-files` (gitignore-aware, index-backed); otherwise a
+/// bounded walk that never descends into vendor dirs.
 #[tauri::command]
 pub async fn list_project_files(cwd: String) -> Result<Vec<ProjectFile>, String> {
-    crate::background_work::read(move || list_project_files_sync(&cwd))
+    crate::background_work::read(move || list_project_entries_sync(&cwd))
         .await
         .map_err(|e| e.to_string())?
+}
+
+/// Folders cannot all be inferred from the files inside them: empty folders,
+/// ignored output, nested repositories, and anything past the file limit have
+/// no listed file, so they are read from disk.
+fn list_project_entries_sync(cwd: &str) -> Result<Vec<ProjectFile>, String> {
+    let mut entries = list_project_files_sync(cwd)?;
+    let root = expand_home(cwd);
+    if !is_indexable_root(&root) {
+        return Ok(entries);
+    }
+    let folders = walk_project_folders(&root);
+    // Git lists a submodule as if it were a file.
+    let names: HashSet<&str> = folders.iter().map(|dir| dir.relative.as_str()).collect();
+    entries.retain(|file| !names.contains(file.relative.as_str()));
+    entries.extend(folders);
+    Ok(entries)
 }
 
 pub(crate) fn list_project_files_sync(cwd: &str) -> Result<Vec<ProjectFile>, String> {
@@ -772,6 +792,7 @@ fn git_ls_files(root: &Path, cancel: Option<&AtomicBool>) -> Option<Vec<ProjectF
             name: name.to_string(),
             path: path_to_js(&path),
             relative,
+            is_dir: false,
         });
         if files.len() >= MAX_PROJECT_FILES {
             break;
@@ -5138,11 +5159,13 @@ impl<'a> From<Option<&'a AtomicBool>> for WalkStop<'a> {
 fn walk_project_files(root: &Path, stop: WalkStop<'_>) -> Vec<ProjectFile> {
     let ignore = Ignore::load(root);
     let mut files = Vec::new();
-    let mut dirs = vec![root.to_path_buf()];
+    // Breadth-first, so one deep folder cannot use up the limits before its
+    // siblings near the root are listed.
+    let mut dirs = VecDeque::from([root.to_path_buf()]);
     let mut visited = 0usize;
     let mut seen = 0usize;
 
-    while let Some(dir) = dirs.pop() {
+    while let Some(dir) = dirs.pop_front() {
         if stop.stopped(seen) {
             break;
         }
@@ -5174,7 +5197,7 @@ fn walk_project_files(root: &Path, stop: WalkStop<'_>) -> Vec<ProjectFile> {
                 if skip_walk_dir_name(name) || ignore.matches(name) || is_private_dir(&path) {
                     continue;
                 }
-                dirs.push(path);
+                dirs.push_back(path);
                 continue;
             }
             if ignore.matches(name) {
@@ -5188,6 +5211,7 @@ fn walk_project_files(root: &Path, stop: WalkStop<'_>) -> Vec<ProjectFile> {
                 name: name.to_string(),
                 path: path_to_js(&path),
                 relative,
+                is_dir: false,
             });
             if files.len() >= MAX_PROJECT_FILES {
                 break;
@@ -5195,6 +5219,56 @@ fn walk_project_files(root: &Path, stop: WalkStop<'_>) -> Vec<ProjectFile> {
         }
     }
     files
+}
+
+/// Folders under `root`, shallowest first and at most `MAX_WALK_DIRS`. Vendor,
+/// build and linked folders are listed but not entered.
+fn walk_project_folders(root: &Path) -> Vec<ProjectFile> {
+    let mut folders = Vec::new();
+    let mut dirs = VecDeque::from([root.to_path_buf()]);
+    while let Some(dir) = dirs.pop_front() {
+        let Ok(reader) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut children = Vec::new();
+        for ent in reader.flatten() {
+            let Ok(kind) = ent.file_type() else { continue };
+            let path = ent.path();
+            let linked = kind.is_symlink();
+            if !(kind.is_dir() || (linked && path.is_dir())) {
+                continue;
+            }
+            let Ok(name) = ent.file_name().into_string() else {
+                continue;
+            };
+            if name == ".git" || is_private_dir(&path) {
+                continue;
+            }
+            children.push((name, path, linked));
+        }
+        // Directory order is not stable, and an unchanged listing must compare
+        // equal to the last one.
+        children.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        for (name, path, linked) in children {
+            if folders.len() >= MAX_WALK_DIRS {
+                return folders;
+            }
+            let Ok(relative) = path.strip_prefix(root) else {
+                continue;
+            };
+            let enter = !linked && !skip_walk_dir_name(&name);
+            folders.push(ProjectFile {
+                name,
+                path: path_to_js(&path),
+                relative: path_to_js(relative),
+                is_dir: true,
+            });
+            if enter {
+                dirs.push_back(path);
+            }
+        }
+    }
+    folders
 }
 
 fn skip_walk_dir_name(name: &str) -> bool {
@@ -6972,6 +7046,97 @@ mod tests {
         assert!(paths.contains(&".gitignore"));
         assert!(!paths.iter().any(|r| r.contains("node_modules")));
         assert!(!paths.contains(&"secret.txt"));
+    }
+
+    fn folder_paths(entries: &[ProjectFile]) -> Vec<&str> {
+        entries
+            .iter()
+            .filter(|entry| entry.is_dir)
+            .map(|entry| entry.relative.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn folders_without_listed_files_are_still_offered() {
+        let dir = tmp("index-folders");
+        for folder in [
+            "src/ui",
+            "empty",
+            "dist/assets",
+            "node_modules/pkg",
+            ".git/refs",
+        ] {
+            std::fs::create_dir_all(dir.0.join(folder)).unwrap();
+        }
+        std::fs::write(dir.0.join("src/ui/app.ts"), "x\n").unwrap();
+        std::fs::write(dir.0.join("dist/assets/app.js"), "x\n").unwrap();
+
+        let entries = list_project_entries_sync(&dir.0.to_string_lossy()).unwrap();
+        assert_eq!(
+            folder_paths(&entries),
+            ["dist", "empty", "node_modules", "src", "src/ui"],
+            "vendor and build folders are listed but not entered"
+        );
+        assert!(entries
+            .iter()
+            .any(|entry| !entry.is_dir && entry.relative == "src/ui/app.ts"));
+    }
+
+    #[test]
+    fn nested_repositories_and_ignored_folders_are_offered() {
+        let dir = tmp("index-nested");
+        if !init_git_commit(&dir.0, &[("app.ts", "x\n"), (".gitignore", "output\n")]) {
+            return;
+        }
+        let nested = dir.0.join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        if !init_git_commit(&nested, &[("lib.ts", "x\n")]) {
+            return;
+        }
+        std::fs::create_dir_all(dir.0.join("output")).unwrap();
+        // Adding a repository inside another records it as a submodule entry.
+        let added = Command::new("git")
+            .args(["add", "nested"])
+            .current_dir(&dir.0)
+            .output();
+        assert!(added.is_ok_and(|out| out.status.success()));
+
+        let entries = list_project_entries_sync(&dir.0.to_string_lossy()).unwrap();
+        assert_eq!(folder_paths(&entries), ["nested", "output"]);
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|entry| entry.relative == "nested")
+                .count(),
+            1,
+            "a submodule is a folder, not also a file"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_folders_are_listed_without_following_a_loop() {
+        let dir = tmp("index-linked");
+        std::fs::create_dir_all(dir.0.join("real/inner")).unwrap();
+        std::os::unix::fs::symlink(&dir.0, dir.0.join("loop")).unwrap();
+        std::os::unix::fs::symlink(dir.0.join("gone"), dir.0.join("broken")).unwrap();
+        assert_eq!(
+            folder_paths(&walk_project_folders(&dir.0)),
+            ["loop", "real", "real/inner"]
+        );
+    }
+
+    #[test]
+    fn walk_lists_shallow_files_before_deep_ones() {
+        let dir = tmp("index-breadth");
+        for parent in ["a", "b", "c"] {
+            std::fs::create_dir_all(dir.0.join(parent).join("deep")).unwrap();
+            std::fs::write(dir.0.join(parent).join("top.ts"), "x\n").unwrap();
+            std::fs::write(dir.0.join(parent).join("deep/low.ts"), "x\n").unwrap();
+        }
+        let files = walk_project_files(&dir.0, WalkStop::Never);
+        assert_eq!(files.len(), 6);
+        assert!(files[..3].iter().all(|file| file.name == "top.ts"));
     }
 
     #[test]

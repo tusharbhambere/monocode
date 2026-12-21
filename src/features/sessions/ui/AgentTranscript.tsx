@@ -28,6 +28,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type MouseEvent as ReactMouseEvent,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -53,6 +54,11 @@ import { streamMeasurement } from "../model/streamingPerformance";
 import { useReplyReflowAnchor } from "./useReplyReflowAnchor";
 import { FilePreview } from "../../files/ui/FilePreview";
 import { FileTypeIcon } from "../../files/ui/FileTypeIcon";
+import {
+  filePathTitle,
+  useFileLinkMenu,
+} from "../../files/ui/useFileLinkMenu";
+import { keepSelectionOnContextMenu } from "../../../shared/lib/nativeContextMenu";
 import { ToolDiffPreview } from "./ToolDiffPreview";
 import { PlanPreview } from "./PlanPreview";
 import { OrchestrationPreview } from "../../orchestration/ui/OrchestrationPreview";
@@ -5106,6 +5112,10 @@ function ToolCallSummary({
 }) {
   const { action, target, fileName, filePath, isFile, previewMatchesFile } =
     resolveToolCallDisplay(label, preview, cwd);
+  const { openFileMenu, openFolder, fileMenu } = useFileLinkMenu({
+    cwd,
+    onOpenFile,
+  });
   if (!action || !target) {
     return (
       <span
@@ -5118,10 +5128,18 @@ function ToolCallSummary({
       </span>
     );
   }
-  const openFile =
-    action === "Edit" || action === "Write"
+  const isDir = action === "List";
+  // Folders have no editor tab.
+  const openFile = isDir
+    ? onOpenFile && openFolder
+    : action === "Edit" || action === "Write"
       ? (onOpenDiff ?? onOpenFile)
       : onOpenFile;
+  const onFileMenu =
+    interactive && filePath
+      ? (event: ReactMouseEvent) =>
+          openFileMenu(event, { path: filePath, isDir })
+      : undefined;
   const canOpen = interactive && !!openFile && !!filePath;
   const canPreview =
     interactive &&
@@ -5150,6 +5168,8 @@ function ToolCallSummary({
             cwd={cwd}
             onOpen={openFile && filePath ? () => openFile(filePath) : undefined}
             onOpenFile={onOpenFile}
+            onContextMenu={onFileMenu}
+            openFileMenu={openFileMenu}
             className={`-my-0.5 flex min-w-0 cursor-pointer items-center gap-1 rounded px-1 py-0.5 text-left hover:text-sky-300 ${
               chip
                 ? `max-w-full bg-content/6 hover:bg-content/10 ${targetTone}`
@@ -5167,13 +5187,15 @@ function ToolCallSummary({
                 ? `max-w-full bg-content/6 hover:bg-content/10 ${targetTone}`
                 : `flex-1 hover:underline ${targetTone}`
             }`}
-            title={target}
+            title={filePathTitle(filePath)}
             onClick={(event) => {
               event.stopPropagation();
               openFile?.(filePath);
             }}
+            onMouseDown={keepSelectionOnContextMenu}
+            onContextMenu={onFileMenu}
           >
-            <FileTypeIcon name={fileName} isDir={action === "List"} />
+            <FileTypeIcon name={fileName} isDir={isDir} />
             <span className="min-w-0 truncate">{target}</span>
           </button>
         ) : (
@@ -5184,8 +5206,10 @@ function ToolCallSummary({
                 : `flex-1 ${targetTone}`
             }`}
             title={target}
+            onMouseDown={onFileMenu && keepSelectionOnContextMenu}
+            onContextMenu={onFileMenu}
           >
-            <FileTypeIcon name={fileName} isDir={action === "List"} />
+            <FileTypeIcon name={fileName} isDir={isDir} />
             <span className="min-w-0 truncate">{target}</span>
           </span>
         )
@@ -5197,6 +5221,7 @@ function ToolCallSummary({
           <span className="min-w-0 truncate">{target}</span>
         </span>
       )}
+      {fileMenu}
     </span>
   );
 }

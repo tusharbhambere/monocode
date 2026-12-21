@@ -183,6 +183,42 @@ function homeDirFromCwd(cwd: string): string | undefined {
   return undefined;
 }
 
+/** `:12`, `:12:3`, `:12-20`, `#L12` or `#L12-L20` after a path. */
+const SOURCE_LOCATION = /(?::(\d+)(?::(\d+)|[-–]\d+)?|#L(\d+)(?:[-–]L?\d+)?)$/;
+
+export function stripSourceLocation(value: string): string {
+  return value.replace(SOURCE_LOCATION, "");
+}
+
+/** Absolute folders a reply can name; `/api/users` is a route, not a folder. */
+const ROOTED_FOLDER =
+  /^(?:~|[A-Za-z]:|\/(?:Applications|Library|Users|Volumes|etc|home|mnt|opt|private|root|srv|tmp|usr|var))\//;
+
+/**
+ * The folder that text in a reply names without question: `src/ui/`,
+ * `~/notes` or `/Users/me/app`. Other text with a slash, such as
+ * `application/json` or `src/ui`, is only a folder if the project has it.
+ */
+export function resolveWorkspaceFolderReference(
+  text: string,
+  cwd?: string,
+): string | undefined {
+  const value = slash(text.trim());
+  if (!value || value.length > 400) return undefined;
+  if (/[\s*?<>|"'`{}()#;=,]|:\/\/|\/\//.test(value)) return undefined;
+  const inside =
+    !!cwd && cwd !== "~" && value.startsWith(`${trimSlash(cwd)}/`);
+  const named = value.startsWith("/")
+    ? inside || ROOTED_FOLDER.test(value)
+    : ROOTED_FOLDER.test(value) ||
+      // `example.com/docs/` is an address.
+      (value.endsWith("/") &&
+        !/^[\w-]+(?:\.[\w-]+)*\.(?:com|org|net|io|dev|ai|app|co)\//i.test(value));
+  if (!named) return undefined;
+  const path = resolveWorkspacePath(value, cwd);
+  return path && (path.replace(/\/+$/, "") || undefined);
+}
+
 /** Absolute path for a workspace file href, local or on a connected machine. */
 export function resolveWorkspacePath(
   href: string,
@@ -210,10 +246,10 @@ function parseWorkspaceFileReference(
   // Strip heading anchors before decoding, keeping encoded '#' in filenames.
   if (decodeUrl) {
     const hash = value.indexOf("#");
-    if (hash > 0 && !/^L\d+(?:-L\d+)?$/.test(value.slice(hash + 1)))
+    if (hash > 0 && !/^L\d+(?:[-–]L?\d+)?$/.test(value.slice(hash + 1)))
       value = value.slice(0, hash);
   }
-  const location = value.match(/(?::(\d+)(?::(\d+))?|#L(\d+)(?:-L\d+)?)$/);
+  const location = value.match(SOURCE_LOCATION);
   const line = Number(location?.[1] ?? location?.[3]);
   const column = location?.[2] ? Number(location[2]) : undefined;
   const navigation =

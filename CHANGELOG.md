@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Typing `@` and a folder name offers that folder first. Empty, ignored and nested-repository folders are listed too, and the picker no longer goes blank while a project is rescanned.
+- File and folder paths in a chat show where they really are, on hover and at the top of their right-click menu. **Reveal in Finder** works for shortened paths, and a failed action now shows its error instead of hiding it behind the transcript's edge fade.
+- Right-clicking a path in a chat opens its menu without selecting the text under the pointer. Folders and the files in tool rows have the menu as well.
 - **Running work** on macOS now counts the memory a process really holds, compressed and swapped pages included, instead of its resident size, which shrinks under exactly the memory pressure the panel reports.
 - **Running work** on macOS keeps build daemons with the session that started them after they leave its process tree (Gradle and Kotlin daemons reparent to launchd), so each is listed with its own Stop instead of holding memory unseen. Stopping the session itself still leaves them running.
 - **Antigravity** on macOS and Linux now runs through the `agy` CLI (`agy acp`) and its existing sign-in, instead of the standalone `agy_acp_server.par`, which answered every new session with "Authentication required" and left the picker on one placeholder model. The `.par` server is still used when the CLI is not installed. Accept-edits, full-access and plan modes now send the mode ids `agy acp` advertises, and a model id the session does not list no longer fails the turn.

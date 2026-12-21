@@ -11,10 +11,58 @@ import {
   setHomeDir,
   slash,
   resolveWorkspaceFileReference,
+  resolveWorkspaceFolderReference,
   resolveWorkspacePath,
 } from "./paths";
 
+describe("workspace folder references", () => {
+  it.each([
+    ["src/ui/", "/repo/src/ui"],
+    ["./docs/", "/repo/docs"],
+    ["/repo/src/ui", "/repo/src/ui"],
+    ["/Users/me/app", "/Users/me/app"],
+    ["/tmp/out/", "/tmp/out"],
+  ])("reads %s as a folder", (text, path) => {
+    expect(resolveWorkspaceFolderReference(text, "/repo")).toBe(path);
+  });
+
+  it("expands a home folder", () => {
+    setHomeDir("/Users/me");
+    expect(resolveWorkspaceFolderReference("~/notes", "/repo")).toBe(
+      "/Users/me/notes",
+    );
+    setHomeDir(undefined);
+  });
+
+  it.each([
+    "application/json",
+    "src/ui",
+    "/api/users",
+    "/help",
+    "and/or",
+    "https://example.com/docs/",
+    "example.com/docs/",
+    "a / b/",
+    "src/*/",
+    "</div>",
+    "",
+  ])("does not take %s for a folder on its own", (text) => {
+    expect(resolveWorkspaceFolderReference(text, "/repo")).toBeUndefined();
+  });
+});
+
 describe("workspace file references", () => {
+  it.each([
+    ["src/main.ts:12-20", { line: 12 }],
+    ["src/main.ts#L12-20", { line: 12 }],
+    ["src/main.ts#L12–L20", { line: 12 }],
+  ])("reads the line range in %s", (href, navigation) => {
+    expect(resolveWorkspaceFileReference(href, "/repo")).toEqual({
+      path: "/repo/src/main.ts",
+      navigation,
+    });
+  });
+
   it.each([
     ["main.ts:12", "/repo", "/repo/main.ts", { line: 12 }],
     ["main.ts:12:3", "/repo", "/repo/main.ts", { line: 12, column: 3 }],

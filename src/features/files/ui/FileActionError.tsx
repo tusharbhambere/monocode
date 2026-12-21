@@ -1,5 +1,10 @@
+import { createPortal } from "react-dom";
 import { LAYER } from "../../../shared/lib/layers";
 
+/**
+ * Drawn on the page itself. A transcript fades its edges with a mask, which
+ * would hide an error shown from inside it.
+ */
 export function FileActionError({
   message,
   onDismiss,
@@ -7,7 +12,7 @@ export function FileActionError({
   message: string;
   onDismiss: () => void;
 }) {
-  return (
+  return createPortal(
     <div
       role="alert"
       className="fixed bottom-4 right-4 flex max-w-sm items-start gap-3 rounded-xl border border-red-400/30 bg-[#252525] px-3 py-2 text-xs text-red-300 shadow-xl"
@@ -22,6 +27,7 @@ export function FileActionError({
       >
         Dismiss
       </button>
-    </div>
+    </div>,
+    document.body,
   );
 }

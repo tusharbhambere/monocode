@@ -3,7 +3,9 @@ import { MAX_PREVIEW_LINES } from "../../../integrations/harness/core/preview";
 import { formatInteger } from "../../../shared/lib/numbers";
 import { displayPath, resolveWorkspacePath } from "../../../shared/lib/paths";
 import type { ToolPreview, ToolPreviewLine } from "../../sessions/model/session";
+import { keepSelectionOnContextMenu } from "../../../shared/lib/nativeContextMenu";
 import { FileTypeIcon } from "./FileTypeIcon";
+import { useFileLinkMenu, type OpenFileLinkMenu } from "./useFileLinkMenu";
 
 type Status = "pending" | "accepted" | "rejected";
 
@@ -60,6 +62,8 @@ type Props = {
   status: Status;
   cwd?: string;
   onOpenFile?: (path: string) => void;
+  /** Set when the menu has to outlive this preview, as in a hover popover. */
+  openFileMenu?: OpenFileLinkMenu;
   variant?: "card" | "popover";
 };
 
@@ -68,8 +72,11 @@ export function FilePreview({
   status,
   cwd,
   onOpenFile,
+  openFileMenu,
   variant = "card",
 }: Props) {
+  const own = useFileLinkMenu({ cwd, onOpenFile });
+  const openMenu = openFileMenu ?? own.openFileMenu;
   const path = preview.path;
   const filePath = path ? (resolveWorkspacePath(path, cwd) ?? path) : undefined;
   const fileName = preview.fileName || fileNameOf(path);
@@ -104,6 +111,8 @@ export function FilePreview({
             className="min-w-0 flex-1 truncate text-left font-mono text-[12px] font-medium text-content/85 hover:text-sky-300 hover:underline"
             title={path}
             onClick={() => onOpenFile(filePath)}
+            onMouseDown={keepSelectionOnContextMenu}
+            onContextMenu={(event) => openMenu(event, { path: filePath })}
           >
             {label}
           </button>
@@ -128,6 +137,7 @@ export function FilePreview({
         ) : (
           <StatusIcon status={status} />
         )}
+        {own.fileMenu}
       </div>
       {showDiff ? (
         <>

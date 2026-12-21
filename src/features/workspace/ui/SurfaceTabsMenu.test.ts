@@ -150,7 +150,7 @@ describe("file tab context menu", () => {
 
     await pick("Open in Default App");
 
-    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain(
       "No application can open this file",
     );
   });

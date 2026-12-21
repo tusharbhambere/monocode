@@ -525,6 +525,19 @@ export function copyFileToClipboard(path: string): Promise<void> {
   return invoke<void>("copy_file_to_clipboard", { path });
 }
 
+export type PathInfo = {
+  path: string;
+  name: string;
+  size: number;
+  isDir: boolean;
+};
+
+/** What is at `path` on disk, or null when nothing is. */
+export async function inspectPath(path: string): Promise<PathInfo | null> {
+  const [info] = await invoke<PathInfo[]>("inspect_paths", { paths: [path] });
+  return info ?? null;
+}
+
 export function revealPath(path: string): Promise<void> {
   return invoke<void>("reveal_path", { path });
 }

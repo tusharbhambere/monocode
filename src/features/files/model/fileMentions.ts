@@ -1,4 +1,10 @@
-import { loadProjectFiles, rankProjectFiles, type RankedFile } from "./fileIndex";
+import { loadProjectFiles, type RankedFile } from "./fileIndex";
+import {
+  mentionTarget,
+  parseMentionQuery,
+  scoreMention,
+  type MentionTarget,
+} from "./mentionRank";
 import type { ProjectFile } from "../../../platform/tauri/fs";
 import { isMarkdownBlockquotePosition } from "../../sessions/model/quoteDraft";
 
@@ -28,7 +34,7 @@ export type MentionTextPart = {
   file?: ProjectFile;
 };
 
-const MENTION_TOKEN_RE = /(^|\s)@(\S+)/g;
+const MENTION_TOKEN_RE = /(^|[\s([])@(\S+)/g;
 const LINE_LOCATION_RE = /^ \((?:line \d+|lines \d+[-–]\d+)\)/;
 const TRAILING_PUNCTUATION = new Set([
   ",",
@@ -42,9 +48,17 @@ const TRAILING_PUNCTUATION = new Set([
   '"',
   "'",
   "/",
+  ".",
 ]);
+/** Far faster than `localeCompare` across a whole listing. */
+const byName = new Intl.Collator();
 const MAX_QUERY = 120;
+const MAX_LABEL = 480;
 const MAX_PICKER = 30;
+/** Lifts recently opened files among similar matches, never past a better one. */
+const RECENT_STEP = 3;
+/** Folders with nothing indexed inside, like build output, yield to the rest. */
+const UNINDEXED_FOLDER = 40;
 
 /** Mention token that contains `cursor`, if the user is typing `@file`. */
 export function mentionTokenAt(
@@ -54,14 +68,22 @@ export function mentionTokenAt(
   const i = clamp(cursor, 0, text.length);
   let start = i;
   while (start > 0 && !isSpace(text[start - 1]!)) start -= 1;
-  if (text[start] !== "@") return null;
+  const word = start;
+  while (text[start] === "(" || text[start] === "[") start += 1;
+  // A cursor in front of the `@` is not typing a mention.
+  if (text[start] !== "@" || i <= start) return null;
   if (isMarkdownBlockquotePosition(text, start)) return null;
 
   let end = start + 1;
   while (end < text.length && !isSpace(text[end]!)) end += 1;
+  // `(@src)` keeps its closing bracket when the mention is replaced.
+  for (let open = start - word; open > 0 && end > i; open -= 1) {
+    if (text[end - 1] !== ")" && text[end - 1] !== "]") break;
+    end -= 1;
+  }
 
   const typed = text.slice(start + 1, i);
-  if (typed.includes("@") || typed.length > MAX_QUERY) return null;
+  if (hasInnerAt(typed) || typed.length > MAX_QUERY) return null;
 
   return { start, end, query: typed };
 }
@@ -148,18 +170,33 @@ export function mentionLabel(file: ProjectFile, index: MentionIndex): string {
   return index.labelOf.get(file.path) ?? file.relative;
 }
 
-/** Files the picker offers: recents first without a query, fuzzy after. */
+/** Files the picker offers: recents first without a query, best match after. */
 export function rankMentionFiles(
   files: ProjectFile[],
   query: string,
   recents: string[],
   limit = MAX_PICKER,
 ): RankedFile[] {
-  const usable = withMentionDirectories(files).filter((file) =>
-    isMentionableRelative(file.relative),
-  );
-  const needle = query.replace(/\/+$/, "").trim();
-  if (needle) return rankProjectFiles(usable, needle, recents, limit);
+  const { usable, targets, unindexed } = mentionEntries(files);
+  const parsed = parseMentionQuery(query, usable);
+  if (parsed.needle) {
+    const recentRank = new Map(recents.map((path, index) => [path, index]));
+    const scored: RankedFile[] = [];
+    for (let index = 0; index < usable.length; index++) {
+      const file = usable[index]!;
+      const hit = scoreMention(parsed, targets[index]!);
+      if (!hit) continue;
+      const recency = recentRank.get(file.path);
+      const score =
+        hit.score +
+        (recency == null
+          ? 0
+          : Math.max(0, recents.length - recency) * RECENT_STEP) -
+        (unindexed.has(file) ? UNINDEXED_FOLDER : 0);
+      scored.push({ ...file, score, positions: hit.positions });
+    }
+    return scored.sort(compareRanked).slice(0, limit);
+  }
 
   const byPath = new Map(usable.map((file) => [file.path, file]));
   const out: RankedFile[] = [];
@@ -173,11 +210,13 @@ export function rankMentionFiles(
   }
 
   const rest = [...usable].sort((a, b) => {
+    const indexed = Number(unindexed.has(a)) - Number(unindexed.has(b));
+    if (indexed !== 0) return indexed;
     const depth = pathDepth(a.relative) - pathDepth(b.relative);
     if (depth !== 0) return depth;
     const dir = Number(Boolean(b.isDir)) - Number(Boolean(a.isDir));
     if (dir !== 0) return dir;
-    return a.relative.localeCompare(b.relative);
+    return byName.compare(a.relative, b.relative);
   });
   for (const file of rest) {
     if (seen.has(file.path)) continue;
@@ -186,6 +225,74 @@ export function rankMentionFiles(
     if (out.length >= limit) break;
   }
   return out;
+}
+
+function compareRanked(a: RankedFile, b: RankedFile): number {
+  return (
+    b.score - a.score ||
+    a.relative.length - b.relative.length ||
+    byName.compare(a.relative, b.relative)
+  );
+}
+
+/**
+ * One list of notes and files, best match first. Notes used to lead whatever
+ * was typed, so a loosely matching title took Enter from the folder it named.
+ */
+export function mergeMentionResults(
+  notes: RankedFile[],
+  files: RankedFile[],
+  query: string,
+): RankedFile[] {
+  const parsed = parseMentionQuery(query, []);
+  if (!parsed.needle || notes.length === 0) return [...notes, ...files];
+  const scored = notes.map((note) => ({
+    ...note,
+    score: Math.max(
+      0,
+      ...[note.name, note.relative.slice(note.relative.lastIndexOf("/") + 1)].map(
+        (name) =>
+          scoreMention(parsed, mentionTarget({ name, relative: name }))?.score ??
+          0,
+      ),
+    ),
+  }));
+  // Stable, so equal matches keep notes first and each list in its own order.
+  return [...scored, ...files].sort((a, b) => b.score - a.score);
+}
+
+type MentionEntries = {
+  usable: ProjectFile[];
+  /** What each of `usable` is compared by, at the same index. */
+  targets: MentionTarget[];
+  /** Folders no listed file is in. */
+  unindexed: ReadonlySet<ProjectFile>;
+};
+
+const sharedEntries = new WeakMap<ProjectFile[], MentionEntries>();
+
+/** Built once per listing rather than on every keystroke. */
+function mentionEntries(files: ProjectFile[]): MentionEntries {
+  let entries = sharedEntries.get(files);
+  if (!entries) {
+    const occupied = new Set(
+      withMentionDirectories(files.filter((file) => !file.isDir))
+        .filter((file) => file.isDir)
+        .map((file) => file.relative),
+    );
+    const usable = withMentionDirectories(files).filter((file) =>
+      isMentionableRelative(file.relative),
+    );
+    entries = {
+      usable,
+      targets: usable.map(mentionTarget),
+      unindexed: new Set(
+        usable.filter((file) => file.isDir && !occupied.has(file.relative)),
+      ),
+    };
+    sharedEntries.set(files, entries);
+  }
+  return entries;
 }
 
 /** Split composer text so known `@file` tokens can be highlighted. */
@@ -315,7 +422,7 @@ function resolveLabel(
 }
 
 function looksMentioned(text: string): boolean {
-  return /(^|\s)@\S/.test(text);
+  return /(^|[\s([])@\S/.test(text);
 }
 
 function mentionDirPath(file: ProjectFile, relativeDir: string): string {
@@ -339,7 +446,7 @@ function pathDepth(relative: string): number {
 
 /** Workspace-relative only: no absolute paths, `..`, or control / format characters. */
 function isSafeProjectRelative(relative: string): boolean {
-  if (!relative || relative.length > MAX_QUERY * 4) return false;
+  if (!relative || relative.length > MAX_LABEL) return false;
   if (hasUnsafeChars(relative)) return false;
   if (relative.startsWith("/") || relative.startsWith("\\")) return false;
   if (relative.includes("://")) return false;
@@ -362,10 +469,16 @@ function encodeMentionToken(relative: string): string | null {
 function isTokenSafe(value: string): boolean {
   return (
     value.length > 0 &&
-    value.length <= MAX_QUERY &&
-    !/[\s@\\]/.test(value) &&
+    value.length <= MAX_LABEL &&
+    !/[\s\\]/.test(value) &&
+    !hasInnerAt(value) &&
     !hasUnsafeChars(value)
   );
+}
+
+/** An `@` inside a word reads as an email; one starting a folder is `@types`. */
+function hasInnerAt(value: string): boolean {
+  return /[^/]@/.test(value);
 }
 
 /** ASCII/C1 controls, bidi/format marks, and Unicode line/paragraph separators. */
@@ -379,7 +492,7 @@ function isMentionableRelative(relative: string): boolean {
 }
 
 function isSpace(ch: string): boolean {
-  return ch === " " || ch === "\n" || ch === "\t" || ch === "\r";
+  return /\s/.test(ch);
 }
 
 function clamp(value: number, min: number, max: number): number {

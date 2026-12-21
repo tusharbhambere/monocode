@@ -11,9 +11,9 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ComponentProps,
   type CSSProperties,
-  type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
 import { harden } from "rehype-harden";
@@ -29,32 +29,36 @@ import {
 } from "streamdown";
 import type { Pluggable, PluggableList } from "unified";
 import {
-  ExplorerMenu,
-  type ExplorerMenuItem,
-} from "../../files/ui/ExplorerMenu";
-import { FileActionError } from "../../files/ui/FileActionError";
+  filePathTitle,
+  useFileLinkMenu,
+  type OpenFileLinkMenu,
+} from "../../files/ui/useFileLinkMenu";
+import {
+  indexedEntry,
+  subscribeProjectFiles,
+} from "../../files/model/fileIndex";
 import { FileTypeIcon } from "../../files/ui/FileTypeIcon";
 import { boundedCode } from "../../files/editor/codeHighlightPlugin";
 import { createLazyMermaidPlugin } from "../../files/editor/mermaidPlugin";
 import {
-  displayPath,
   isExtensionlessFileName,
   resolveDocumentImage,
   resolveWorkspaceFileReference,
+  resolveWorkspaceFolderReference,
+  stripSourceLocation,
 } from "../../../shared/lib/paths";
-import type { EditorNavigation, OpenFileFn } from "../../search/model/search";
+import { keepSelectionOnContextMenu } from "../../../shared/lib/nativeContextMenu";
+import type { OpenFileFn } from "../../search/model/search";
 import { remarkWorkspaceFileLinks } from "../../files/model/markdownFileLinks";
 import { isAtxHeadingLine } from "../../files/model/markdownSource";
 import { useColorScheme } from "../../../shared/hooks/useColorScheme";
 import { useLockOverscroll } from "../../../shared/hooks/useLockOverscroll";
 import { copyText } from "../../../platform/tauri/clipboard";
-import { openPathWithDefaultApp, revealPath } from "../../../platform/tauri/fs";
 import {
   INBOX_MEDIA_PREFIXES,
   isInboxMediaUrl,
 } from "../../inbox/model/inboxMedia";
 import { isNoteImagePath } from "../../notes";
-import { IS_MAC, IS_WIN } from "../../../platform/tauri/platform";
 import { InboxMedia } from "../../inbox/ui/InboxMedia";
 import { DocumentImage, ImageAltText } from "./DocumentImage";
 import { isLocalMediaPath, LocalMedia } from "./LocalMedia";
@@ -155,21 +159,12 @@ const FADING_DOCUMENT_REHYPE_PLUGINS: PluggableList = [
   rehypeWordFade,
 ];
 
-type FileLinkMenu = {
-  x: number;
-  y: number;
-  path: string;
-  navigation?: EditorNavigation;
-};
-
 const FileOpenContext = createContext<{
   cwd?: string;
   onOpenFile?: OpenFileFn;
-  onFileContextMenu?: (
-    event: ReactMouseEvent,
-    path: string,
-    navigation?: EditorNavigation,
-  ) => void;
+  openFileMenu?: OpenFileLinkMenu;
+  /** Folders have no editor tab, so a click shows them in the file manager. */
+  openFolder?: (path: string) => void;
   /**
    * The Markdown file a preview shows and the project it may load images
    * from. Unset in chat, where images keep their own rules.
@@ -181,39 +176,6 @@ const FileOpenContext = createContext<{
 const RemoteMediaContext = createContext(false);
 /** Show local images and videos a reply links to, rather than the links. */
 const LocalMediaContext = createContext(false);
-
-const REVEAL_LABEL = IS_MAC
-  ? "Reveal in Finder"
-  : IS_WIN
-    ? "Reveal in File Explorer"
-    : "Open Containing Folder";
-
-function fileLinkMenuItems(
-  canOpenInMonoCode: boolean,
-  canCopyRelativePath: boolean,
-): ExplorerMenuItem[] {
-  return [
-    {
-      kind: "item",
-      id: "open-monocode",
-      label: "Open in MonoCode",
-      disabled: !canOpenInMonoCode,
-    },
-    { kind: "item", id: "open-default", label: "Open in Default App" },
-    { kind: "item", id: "reveal", label: REVEAL_LABEL },
-    { kind: "sep" },
-    { kind: "item", id: "copy-path", label: "Copy Path" },
-    ...(canCopyRelativePath
-      ? [
-          {
-            kind: "item" as const,
-            id: "copy-relative-path",
-            label: "Copy Relative Path",
-          },
-        ]
-      : []),
-  ];
-}
 
 const LANGUAGE_FROM_EXT: Record<string, string> = {
   sh: "bash",
@@ -287,11 +249,15 @@ function MarkdownLink({
   onClick,
   onContextMenu,
   dir,
+  title,
   ...props
 }: MarkdownLinkProps) {
   const allowRemoteMedia = useContext(RemoteMediaContext);
-  const { cwd, onOpenFile, onFileContextMenu } = useContext(FileOpenContext);
+  const { cwd, onOpenFile, openFileMenu, openFolder } =
+    useContext(FileOpenContext);
   const file = href ? resolveWorkspaceFileReference(href, cwd) : undefined;
+  const indexed = useIndexedPath(cwd, file?.path);
+  const isDir = !!indexed?.isDir;
   const label = textContent(children);
   const localMedia = useContext(LocalMediaContext);
   if (allowRemoteMedia && href && isInboxMediaUrl(href)) {
@@ -304,9 +270,18 @@ function MarkdownLink({
       className={`text-sky-400/90 hover:text-sky-300 hover:underline ${className ?? ""}`}
       {...props}
       dir={dir ?? "auto"}
+      title={title ?? (file && filePathTitle(indexed?.path ?? file.path))}
+      onMouseDown={
+        file && openFileMenu ? keepSelectionOnContextMenu : undefined
+      }
       onClick={(event) => {
         onClick?.(event);
         if (event.defaultPrevented) return;
+        if (file && isDir && openFolder) {
+          event.preventDefault();
+          openFolder(file.path);
+          return;
+        }
         if (file && onOpenFile) {
           event.preventDefault();
           onOpenFile(file.path, file.navigation);
@@ -321,8 +296,8 @@ function MarkdownLink({
       }}
       onContextMenu={(event) => {
         onContextMenu?.(event);
-        if (event.defaultPrevented || !file || !onFileContextMenu) return;
-        onFileContextMenu(event, file.path, file.navigation);
+        if (event.defaultPrevented || !file) return;
+        openFileMenu?.(event, { ...file, isDir });
       }}
     >
       {children}
@@ -341,65 +316,125 @@ function MarkdownLink({
   return link;
 }
 
+/** What the project listing knows about a path, kept current as it changes. */
+function useIndexedPath(
+  cwd: string | undefined,
+  path: string | undefined,
+): { path: string; isDir: boolean } | undefined {
+  const active = !!cwd && !!path;
+  // A string, so a rescan that finds the same entry renders nothing.
+  const read = () => {
+    const entry = active ? indexedEntry(cwd, path) : undefined;
+    return entry ? `${entry.isDir ? "d" : "f"}${entry.path}` : "";
+  };
+  const found = useSyncExternalStore(
+    active ? subscribeProjectFiles : subscribeNothing,
+    read,
+    read,
+  );
+  return found
+    ? { path: found.slice(1), isDir: found.startsWith("d") }
+    : undefined;
+}
+
+const subscribeNothing = () => () => {};
+
+type InlineCodeProps = ComponentProps<"code">;
+
+/** Inline code, which is a link when it names a file or folder. */
+function InlineCode({
+  children,
+  className,
+  onContextMenu,
+  ...props
+}: InlineCodeProps) {
+  const { cwd, onOpenFile, openFileMenu, openFolder, disableFileChips } =
+    useContext(FileOpenContext);
+  const text = disableFileChips ? "" : textContent(children);
+  const fileName = inlineFileName(text);
+  const file = fileName ? resolveWorkspaceFileReference(text, cwd) : undefined;
+  const folder = fileName
+    ? undefined
+    : resolveWorkspaceFolderReference(text, cwd);
+  // `src/ui` or a path with spaces reads as prose until the project has it.
+  const maybe =
+    file?.path ??
+    folder ??
+    (!fileName && text.length <= 240 && text.includes("/")
+      ? resolveWorkspaceFileReference(text, cwd)?.path
+      : undefined);
+  const indexed = useIndexedPath(cwd, maybe);
+  const path = file || folder || indexed ? maybe : undefined;
+  const isDir = indexed ? indexed.isDir : !!folder;
+  const navigation = file?.navigation;
+  const open = !path
+    ? undefined
+    : isDir
+      ? openFolder && (() => openFolder(path))
+      : onOpenFile && (() => onOpenFile(path, navigation));
+  const iconName =
+    fileName ??
+    (path
+      ? path.replace(/\/+$/, "").slice(path.lastIndexOf("/") + 1)
+      : undefined);
+  return (
+    <code
+      {...props}
+      dir="ltr"
+      title={
+        path ? filePathTitle(indexed?.path ?? path) : props.title
+      }
+      className={`inline-flex items-center gap-1 rounded-md bg-content/8 px-1.5 ${
+        disableFileChips ? "py-0.5 text-[0.84em]" : "min-h-6 text-[0.8em]"
+      } max-w-full [overflow-wrap:anywhere] align-baseline font-mono text-content ${
+        open ? "cursor-pointer hover:text-sky-300 hover:underline" : ""
+      } ${className ?? ""}`}
+      role={open ? "link" : undefined}
+      tabIndex={open ? 0 : undefined}
+      onClick={open}
+      onMouseDown={
+        path && openFileMenu ? keepSelectionOnContextMenu : undefined
+      }
+      onContextMenu={(event) => {
+        onContextMenu?.(event);
+        if (event.defaultPrevented || !path) return;
+        openFileMenu?.(event, { path, navigation, isDir });
+      }}
+      onKeyDown={
+        open
+          ? (event) => {
+              if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                open();
+              }
+            }
+          : undefined
+      }
+    >
+      {iconName ? (
+        <span aria-hidden="true">
+          <FileTypeIcon name={iconName} isDir={isDir} size={14} />
+        </span>
+      ) : null}
+      {children}
+    </code>
+  );
+}
+
 type MarkdownCodeProps = ComponentProps<"code"> & { node?: unknown };
 
 function MarkdownCode({
   children,
   className,
   node,
-  onContextMenu,
   ...props
 }: MarkdownCodeProps) {
   const incomplete = useIsCodeFenceIncomplete();
-  const block = Object.prototype.hasOwnProperty.call(props, "data-block");
-  if (!block) {
-    const text = textContent(children);
-    const { cwd, onOpenFile, onFileContextMenu, disableFileChips } =
-      useContext(FileOpenContext);
-    const fileName = disableFileChips ? undefined : inlineFileName(text);
-    const file =
-      fileName && !disableFileChips
-        ? resolveWorkspaceFileReference(text, cwd)
-        : undefined;
-    const open =
-      file && onOpenFile
-        ? () => onOpenFile(file.path, file.navigation)
-        : undefined;
+  if (!Object.prototype.hasOwnProperty.call(props, "data-block")) {
     return (
-      <code
-        {...props}
-        dir="ltr"
-        className={`inline-flex items-center gap-1 rounded-md bg-content/8 px-1.5 ${
-          disableFileChips ? "py-0.5 text-[0.84em]" : "min-h-6 text-[0.8em]"
-        } max-w-full [overflow-wrap:anywhere] align-baseline font-mono text-content ${
-          open ? "cursor-pointer hover:text-sky-300 hover:underline" : ""
-        } ${className ?? ""}`}
-        role={open ? "link" : undefined}
-        tabIndex={open ? 0 : undefined}
-        onClick={open}
-        onContextMenu={(event) => {
-          onContextMenu?.(event);
-          if (event.defaultPrevented || !file || !onFileContextMenu) return;
-          onFileContextMenu(event, file.path, file.navigation);
-        }}
-        onKeyDown={
-          open
-            ? (event) => {
-                if (event.key === "Enter" || event.key === " ") {
-                  event.preventDefault();
-                  open();
-                }
-              }
-            : undefined
-        }
-      >
-        {fileName ? (
-          <span aria-hidden="true">
-            <FileTypeIcon name={fileName} isDir={false} size={14} />
-          </span>
-        ) : null}
+      <InlineCode {...props} className={className}>
         {children}
-      </code>
+      </InlineCode>
     );
   }
 
@@ -665,26 +700,28 @@ export const AgentMarkdown = memo(function AgentMarkdown({
   /** Render inline code without workspace file icons or interactive file links. */
   disableFileChips?: boolean;
 }) {
-  const [fileMenu, setFileMenu] = useState<FileLinkMenu | null>(null);
-  const [fileActionError, setFileActionError] = useState<string | null>(null);
-  const onFileContextMenu = useCallback(
-    (event: ReactMouseEvent, path: string, navigation?: EditorNavigation) => {
-      event.preventDefault();
-      event.stopPropagation();
-      setFileMenu({ x: event.clientX, y: event.clientY, path, navigation });
-    },
-    [],
-  );
+  const { openFileMenu, openFolder, fileMenu } = useFileLinkMenu({
+    cwd,
+    onOpenFile,
+  });
   const fileOpen = useMemo(
     () => ({
       cwd,
       onOpenFile,
-      onFileContextMenu,
+      openFileMenu,
+      openFolder,
       documentImages:
         documentPath && cwd ? { documentPath, root: cwd } : undefined,
       disableFileChips: !!disableFileChips,
     }),
-    [cwd, onOpenFile, onFileContextMenu, documentPath, disableFileChips],
+    [
+      cwd,
+      onOpenFile,
+      openFileMenu,
+      openFolder,
+      documentPath,
+      disableFileChips,
+    ],
   );
   const remarkPlugins = useMemo<PluggableList>(
     () => [
@@ -766,43 +803,6 @@ export const AgentMarkdown = memo(function AgentMarkdown({
     [baseRehypePlugins, hardBreaks],
   );
 
-  const onFileMenuPick = (id: string) => {
-    if (!fileMenu) return;
-    const path = fileMenu.path;
-    setFileMenu(null);
-    setFileActionError(null);
-
-    if (id === "open-monocode") {
-      if (fileMenu.navigation) onOpenFile?.(path, fileMenu.navigation);
-      else onOpenFile?.(path);
-      return;
-    }
-
-    let action: Promise<void>;
-    switch (id) {
-      case "open-default":
-        action = openPathWithDefaultApp(path);
-        break;
-      case "reveal":
-        action = revealPath(path);
-        break;
-      case "copy-path":
-        action = copyText(path);
-        break;
-      case "copy-relative-path":
-        action = copyText(displayPath(path, cwd));
-        break;
-      default:
-        return;
-    }
-    void action.catch((error) => {
-      console.error(`Failed to run file-link action ${id}:`, error);
-      setFileActionError(
-        `Could not ${id === "open-default" ? "open the file in its default app" : "complete the file action"}: ${String(error)}`,
-      );
-    });
-  };
-
   return (
     <RemoteMediaContext.Provider value={remoteMedia}>
       <LocalMediaContext.Provider value={!!localMedia}>
@@ -828,22 +828,7 @@ export const AgentMarkdown = memo(function AgentMarkdown({
                 </Streamdown>
               </MarkdownCommit.Provider>
             </div>
-            {fileMenu ? (
-              <ExplorerMenu
-                x={fileMenu.x}
-                y={fileMenu.y}
-                items={fileLinkMenuItems(!!onOpenFile, !!cwd)}
-                ariaLabel="File link actions"
-                onPick={onFileMenuPick}
-                onClose={() => setFileMenu(null)}
-              />
-            ) : null}
-            {fileActionError ? (
-              <FileActionError
-                message={fileActionError}
-                onDismiss={() => setFileActionError(null)}
-              />
-            ) : null}
+            {fileMenu}
           </>
         </FileOpenContext.Provider>
       </LocalMediaContext.Provider>
@@ -1084,8 +1069,9 @@ function MarkdownCodePath({
   path: string;
   startLine?: number;
 }) {
-  const { cwd, onOpenFile, onFileContextMenu } = useContext(FileOpenContext);
+  const { cwd, onOpenFile, openFileMenu } = useContext(FileOpenContext);
   const file = resolveWorkspaceFileReference(path, cwd);
+  const indexed = useIndexedPath(cwd, file?.path);
   if (!file || !onOpenFile) {
     return <span className="markdown-code-path">{path}</span>;
   }
@@ -1096,10 +1082,11 @@ function MarkdownCodePath({
     <button
       type="button"
       className="markdown-code-path markdown-code-path-link"
-      title={file.path}
+      title={filePathTitle(indexed?.path ?? file.path)}
       onClick={() => onOpenFile(file.path, navigation)}
+      onMouseDown={keepSelectionOnContextMenu}
       onContextMenu={(event) =>
-        onFileContextMenu?.(event, file.path, navigation)
+        openFileMenu?.(event, { path: file.path, navigation })
       }
     >
       {path}
@@ -1126,12 +1113,17 @@ function inlineFileName(value: string): string | undefined {
   const text = value.trim();
   if (!text || text.length > 240 || /\s/.test(text)) return undefined;
 
-  const withoutLocation = text.replace(
-    /(?::\d+(?::\d+)?|#L\d+(?:-L\d+)?)$/,
-    "",
-  );
-  const fileName = withoutLocation.split(/[/\\]/).filter(Boolean).pop();
-  if (!fileName || !/^[\w%@+().-]+$/.test(fileName)) return undefined;
+  const withoutLocation = stripSourceLocation(text);
+  if (/[/\\]$/.test(withoutLocation)) return undefined;
+  const parts = withoutLocation.split(/[/\\]/).filter(Boolean);
+  const fileName = parts[parts.length - 1];
+  // `[slug].tsx` and `$id.tsx` are route files, but on their own that
+  // punctuation is as likely to be code.
+  const allowed =
+    parts.length > 1
+      ? /^[\p{L}\p{N}\p{M}_%@+()[\]$~,&.-]+$/u
+      : /^[\p{L}\p{N}\p{M}_%@+().-]+$/u;
+  if (!fileName || !allowed.test(fileName)) return undefined;
 
   if (isExtensionlessFileName(fileName)) {
     return fileName;

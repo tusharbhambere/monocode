@@ -1,6 +1,15 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+} from "react";
 import type { ToolPreview } from "../model/session";
 import { FilePreview } from "../../files/ui/FilePreview";
+import type { OpenFileLinkMenu } from "../../files/ui/useFileLinkMenu";
+import { keepSelectionOnContextMenu } from "../../../shared/lib/nativeContextMenu";
 import { Popover } from "../../../shared/ui/Popover";
 import { X } from "../../../shared/ui/icons";
 
@@ -11,6 +20,9 @@ type Props = {
   cwd?: string;
   onOpen?: () => void;
   onOpenFile?: (path: string) => void;
+  /** Right-click on the chip. The preview closes to make room for the menu. */
+  onContextMenu?: (event: ReactMouseEvent) => void;
+  openFileMenu?: OpenFileLinkMenu;
   className?: string;
   children: ReactNode;
 };
@@ -23,6 +35,8 @@ export function ToolDiffPreview({
   cwd,
   onOpen,
   onOpenFile,
+  onContextMenu,
+  openFileMenu,
   className,
   children,
 }: Props) {
@@ -107,6 +121,14 @@ export function ToolDiffPreview({
           dismiss();
           onOpen?.();
         }}
+        onMouseDown={onContextMenu ? keepSelectionOnContextMenu : undefined}
+        onContextMenu={
+          onContextMenu &&
+          ((event) => {
+            dismiss();
+            onContextMenu(event);
+          })
+        }
         onKeyDown={(event) => {
           if (event.key === "ArrowDown" && open) {
             event.preventDefault();
@@ -170,6 +192,13 @@ export function ToolDiffPreview({
             status={status}
             cwd={cwd}
             variant="popover"
+            openFileMenu={
+              openFileMenu &&
+              ((event, link) => {
+                dismiss();
+                openFileMenu(event, link);
+              })
+            }
             onOpenFile={
               onOpenFile
                 ? (path) => {
