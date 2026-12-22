@@ -82,3 +82,54 @@ test("a failed action shows its reason where it can be seen", async ({
     }),
   ).toBe("visible");
 });
+
+for (const [name, find] of [
+  [
+    "tool row",
+    async (page: Page) => {
+      await page.getByRole("button", { name: "Show the work" }).click();
+      await page.getByRole("button", { name: "Show the steps" }).click();
+      return page.locator('button[title="~/work/app/shots/home.png"]');
+    },
+  ],
+  [
+    "reply",
+    async (page: Page) => page.locator("code", { hasText: "shots/home.png" }),
+  ],
+] as const) {
+  test(`clicking an image in a ${name} shows it over the chat`, async ({
+    page,
+  }) => {
+    await (await find(page)).click();
+    const viewer = page.getByRole("dialog", { name: "Image preview: home.png" });
+    await expect(viewer).toBeVisible();
+    await expect
+      .poll(() =>
+        viewer
+          .locator("img")
+          .evaluate((image: HTMLImageElement) => image.naturalWidth),
+      )
+      .toBe(320);
+    await page.keyboard.press("Escape");
+    await expect(viewer).toHaveCount(0);
+    expect(await calls(page)).toEqual([]);
+  });
+}
+
+test("an image shows as a thumbnail in its row and below the reply", async ({
+  page,
+}) => {
+  const thumbnails = page.locator('[data-local-media$="home.png"] img');
+  await expect(thumbnails).toHaveCount(1);
+  await page.getByRole("button", { name: "Show the work" }).click();
+  await page.getByRole("button", { name: "Show the steps" }).click();
+  await expect(thumbnails).toHaveCount(2);
+  for (const thumbnail of await thumbnails.all())
+    await expect(thumbnail).toBeVisible();
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: test.info().outputPath("thumbnails.png") });
+  await thumbnails.last().click();
+  await expect(
+    page.getByRole("dialog", { name: "Image preview: home.png" }),
+  ).toBeVisible();
+});

@@ -12,6 +12,7 @@ const entry = (relative: string, isDir = false) => ({
 const entries = [
   entry("app/docs/guide.md"),
   entry("app/src/main.ts"),
+  entry("app/shots/home.png"),
   entry("app", true),
   entry("app/docs", true),
   entry("app/src", true),
@@ -31,6 +32,15 @@ Object.assign(window, {
             ? [{ path, name: found.name, size: 1, isDir: !!found.isDir }]
             : [];
         });
+      if (command === "read_binary_file") {
+        if (args.path !== `${cwd}/app/shots/home.png`)
+          throw new Error("No such file");
+        const canvas = new OffscreenCanvas(320, 200);
+        const context = canvas.getContext("2d")!;
+        context.fillStyle = "teal";
+        context.fillRect(0, 0, 320, 200);
+        return (await canvas.convertToBlob()).arrayBuffer();
+      }
       if (command === "reveal_path" || command === "open_path_with_default_app") {
         calls.push({ command, args });
         if ((window as { failFileActions?: boolean }).failFileActions)
@@ -57,9 +67,20 @@ const blocks: Block[] = [
     },
   } as Block,
   {
+    id: "read-image",
+    role: "tool",
+    text: "Read app/shots/home.png",
+    tool: {
+      kind: "read",
+      title: "Read app/shots/home.png",
+      status: "completed",
+      preview: { kind: "read", path: `${cwd}/app/shots/home.png` },
+    },
+  } as Block,
+  {
     id: "reply",
     role: "assistant",
-    text: "The guide is `docs/guide.md`, beside `app/src/` and [the guide link](docs/guide.md). It is served as `text/markdown`.",
+    text: "The guide is `docs/guide.md`, beside `app/src/` and [the guide link](docs/guide.md). It is served as `text/markdown`. The screenshot is `shots/home.png`.",
   },
 ];
 

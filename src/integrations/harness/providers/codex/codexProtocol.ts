@@ -796,6 +796,19 @@ function mapToolItem(
     return mapFileChangeItem(item, callId, completed);
   }
 
+  if (itemType === "imageView") {
+    const path = stringField(item, "path");
+    if (!path) return null;
+    return {
+      type: completed ? "tool.updated" : "tool.started",
+      callId,
+      title: `Read ${path}`,
+      kind: "read",
+      status: mapItemStatus(stringField(item, "status"), completed),
+      preview: { kind: "read", path, fileName: path.split(/[/\\]/).pop() },
+    };
+  }
+
   if (itemType === "webSearch") {
     const query = stringField(item, "query") ?? "Search";
     const status = mapItemStatus(stringField(item, "status"), completed);

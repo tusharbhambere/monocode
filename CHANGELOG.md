@@ -11,8 +11,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Antigravity** supports multiple accounts on macOS, like Claude Code and Codex: **Settings → Accounts → Add account** signs a new Google account in through `agy login`, and each account gets its own sessions, usage meters, identity and footer switching. Each account runs `agy` with a private home that has its own keychain, so signing in never replaces your default `agy` login. Your other dotfiles, SSH keys and projects are linked into that home, so the agent's commands keep working.
 
+### Changed
+
+- Images an agent reads, writes or mentions in a reply show as thumbnails in the chat, with every provider.
+- Clicking an image in a chat, in a tool row or a reply, opens it full screen over the chat instead of in a file tab, with every provider. SVGs open as pictures too. **Open in MonoCode** in the right-click menu still opens the tab, or an SVG's source.
+
 ### Fixed
 
+- Images **Codex** looks at with its image viewer now appear in the chat as a read of that file. They were left out before.
 - Typing `@` and a folder name offers that folder first. Empty, ignored and nested-repository folders are listed too, and the picker no longer goes blank while a project is rescanned.
 - File and folder paths in a chat show where they really are, on hover and at the top of their right-click menu. **Reveal in Finder** works for shortened paths, and a failed action now shows its error instead of hiding it behind the transcript's edge fade.
 - Right-clicking a path in a chat opens its menu without selecting the text under the pointer. Folders and the files in tool rows have the menu as well.

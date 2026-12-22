@@ -1,11 +1,8 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { readBinaryFile, REMOTE_PATH_PREFIX } from "../../../platform/tauri/fs";
-import {
-  isImagePath,
-  sniffImageMime,
-  videoMimeForPath,
-} from "../../files/model/filePreview";
+import { isImagePath, videoMimeForPath } from "../../files/model/filePreview";
+import { loadImage } from "./ChatImageViewer";
 
 /** Whether a path names a file `LocalMedia` can show. */
 export function isLocalMediaPath(path: string): boolean {
@@ -29,9 +26,15 @@ export function LocalMedia({
   label,
   onOpen,
   fallback,
+  cwd,
+  className = "my-2 w-80",
 }: {
   path: string;
   label: string;
+  /** Where to look for a path the agent shortened. */
+  cwd?: string;
+  /** Width and margins of the box. */
+  className?: string;
   onOpen?: () => void;
   fallback: ReactNode;
 }) {
@@ -75,22 +78,22 @@ export function LocalMedia({
         cancelled = true;
       };
     }
-    readBinaryFile(path).then((bytes) => {
+    const video = videoMimeForPath(path);
+    const load = video
+      ? readBinaryFile(path).then(
+          (bytes) => new Blob([bytes as BlobPart], { type: video }),
+        )
+      : loadImage(path, cwd);
+    load.then((blob) => {
       if (cancelled) return;
-      const video = videoMimeForPath(path);
-      const mime = video ?? sniffImageMime(bytes);
-      if (!mime) {
-        setFailed(true);
-        return;
-      }
-      created = URL.createObjectURL(new Blob([bytes], { type: mime }));
+      created = URL.createObjectURL(blob);
       setMedia({ url: created, kind: video ? "video" : "image" });
     }, fail);
     return () => {
       cancelled = true;
       if (created) URL.revokeObjectURL(created);
     };
-  }, [near, path]);
+  }, [near, path, cwd]);
 
   if (failed) return <>{fallback}</>;
   // One fixed 16:9 box from placeholder to playback, so loading never moves
@@ -99,7 +102,7 @@ export function LocalMedia({
     <span
       ref={boxRef}
       data-local-media={path}
-      className="my-2 block aspect-video w-80 max-w-full overflow-hidden rounded-xl border border-content/10 bg-content/5"
+      className={`${className} block aspect-video max-w-full overflow-hidden rounded-xl border border-content/10 bg-content/5`}
     >
       {!media ? null : media.kind === "video" ? (
         <video

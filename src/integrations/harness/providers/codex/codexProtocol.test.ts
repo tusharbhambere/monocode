@@ -402,6 +402,22 @@ describe("mapCodexNotification", () => {
     });
   });
 
+  it("maps an image the agent viewed as a read of that file", () => {
+    const item = { id: "view_1", type: "imageView", path: "/repo/shots/a.png" };
+    const read = {
+      callId: "view_1",
+      title: "Read /repo/shots/a.png",
+      kind: "read",
+      preview: { kind: "read", path: "/repo/shots/a.png", fileName: "a.png" },
+    };
+    expect(mapCodexNotification("item/started", { item }).events).toMatchObject(
+      [{ type: "tool.started", ...read }],
+    );
+    expect(
+      mapCodexNotification("item/completed", { item }).events,
+    ).toMatchObject([{ type: "tool.updated", status: "completed", ...read }]);
+  });
+
   it("recovers the command from the argv a shell launcher sends", () => {
     const mapped = mapCodexNotification("item/started", {
       item: {

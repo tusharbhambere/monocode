@@ -34,6 +34,8 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { AttachmentChip } from "./AttachmentChip";
+import { ChatImageViewer, useOpenChatFile } from "./ChatImageViewer";
+import { ReplyImages, ToolImage } from "./ChatThumbnails";
 import { GeneratedImage } from "./GeneratedImage";
 import { MonocodeSparkles } from "./MonocodeSparkles";
 import { OrchestratorConstellation } from "./OrchestratorConstellation";
@@ -54,6 +56,7 @@ import { streamMeasurement } from "../model/streamingPerformance";
 import { useReplyReflowAnchor } from "./useReplyReflowAnchor";
 import { FilePreview } from "../../files/ui/FilePreview";
 import { FileTypeIcon } from "../../files/ui/FileTypeIcon";
+import { isImagePath } from "../../files/model/filePreview";
 import {
   filePathTitle,
   useFileLinkMenu,
@@ -1844,7 +1847,9 @@ export const AgentTranscript = memo(
       <TranscriptVisibility.Provider value={props.visible ?? true}>
         <TranscriptPacing.Provider value={!props.bottomAligned}>
           <ToolDetailSession.Provider value={props.sessionId}>
-            <AgentTranscriptComponent {...props} />
+            <ChatImageViewer cwd={props.cwd} visible={props.visible ?? true}>
+              <AgentTranscriptComponent {...props} />
+            </ChatImageViewer>
           </ToolDetailSession.Provider>
         </TranscriptPacing.Provider>
       </TranscriptVisibility.Provider>
@@ -2655,6 +2660,10 @@ const TranscriptBlock = memo(function TranscriptBlock({
         onOpenFile={onOpenFile}
         localMedia={localMedia}
       />
+      {/* A Mono's reply shows its images in place of their links. */}
+      {block.streaming || localMedia ? null : (
+        <ReplyImages text={block.text} cwd={cwd} onOpenFile={onOpenFile} />
+      )}
     </div>
   );
 });
@@ -4765,6 +4774,7 @@ function ActivityToolRow({
           {pending ? null : <ToolCallStatusIcon state={state} />}
         </div>
       )}
+      <ToolImage block={block} cwd={cwd} onOpenFile={onOpenFile} />
       {pending ? (
         <ApprovalControls block={block} onApproval={onApproval} />
       ) : null}
@@ -5033,6 +5043,7 @@ function ToolCall({
             />
           </div>
         )}
+        <ToolImage block={block} cwd={cwd} onOpenFile={onOpenFile} />
         <ApprovalControls block={block} onApproval={onApproval} />
       </div>
     );
@@ -5078,6 +5089,7 @@ function ToolCall({
           />
         </div>
       )}
+      <ToolImage block={block} cwd={cwd} onOpenFile={onOpenFile} />
       {open && expandable ? (
         <pre className="mt-1.5 min-w-0 whitespace-pre-wrap break-words px-2.5 font-mono text-[12px] leading-5 text-content/55">
           {expanded}
@@ -5116,6 +5128,7 @@ function ToolCallSummary({
     cwd,
     onOpenFile,
   });
+  const openChatFile = useOpenChatFile(onOpenFile);
   if (!action || !target) {
     return (
       <span
@@ -5129,12 +5142,13 @@ function ToolCallSummary({
     );
   }
   const isDir = action === "List";
-  // Folders have no editor tab.
-  const openFile = isDir
+  // Folders have no editor tab, and a changed image has no text diff.
+  const openFile: ((path: string) => void) | undefined = isDir
     ? onOpenFile && openFolder
-    : action === "Edit" || action === "Write"
+    : (action === "Edit" || action === "Write") &&
+        !(filePath && isImagePath(filePath))
       ? (onOpenDiff ?? onOpenFile)
-      : onOpenFile;
+      : openChatFile;
   const onFileMenu =
     interactive && filePath
       ? (event: ReactMouseEvent) =>

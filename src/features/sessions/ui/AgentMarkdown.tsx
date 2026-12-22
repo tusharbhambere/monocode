@@ -61,6 +61,7 @@ import {
 import { isNoteImagePath } from "../../notes";
 import { InboxMedia } from "../../inbox/ui/InboxMedia";
 import { DocumentImage, ImageAltText } from "./DocumentImage";
+import { useOpenChatFile } from "./ChatImageViewer";
 import { isLocalMediaPath, LocalMedia } from "./LocalMedia";
 import {
   rehypeHoldImageSources,
@@ -307,6 +308,7 @@ function MarkdownLink({
     return (
       <LocalMedia
         path={file.path}
+        cwd={cwd}
         label={label}
         onOpen={onOpenFile ? () => onOpenFile(file.path) : undefined}
         fallback={link}
@@ -604,6 +606,7 @@ function MarkdownImage({
     return (
       <LocalMedia
         path={file.path}
+        cwd={cwd}
         label={alt ?? ""}
         onOpen={onOpenFile ? () => onOpenFile(file.path) : undefined}
         fallback={null}
@@ -704,10 +707,11 @@ export const AgentMarkdown = memo(function AgentMarkdown({
     cwd,
     onOpenFile,
   });
+  const openChatFile = useOpenChatFile(onOpenFile);
   const fileOpen = useMemo(
     () => ({
       cwd,
-      onOpenFile,
+      onOpenFile: openChatFile,
       openFileMenu,
       openFolder,
       documentImages:
@@ -716,7 +720,7 @@ export const AgentMarkdown = memo(function AgentMarkdown({
     }),
     [
       cwd,
-      onOpenFile,
+      openChatFile,
       openFileMenu,
       openFolder,
       documentPath,
