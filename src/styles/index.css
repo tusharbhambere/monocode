@@ -3217,6 +3217,11 @@ html.theme-light .mono-pill {
   max-height: min(17.5rem, 45vh);
 }
 
+/* Room for one whole thumbnail (ChatThumbnails.tsx) and the row it is under. */
+.zen-phase-body > .zen-phase-live:has([data-local-media]) {
+  max-height: calc(min(24.75rem, 55vh) + 3rem);
+}
+
 .zen-phase-body[data-open="true"] > .zen-phase-live {
   overflow: auto;
   overscroll-behavior: contain;

@@ -84,6 +84,9 @@ const blocks: Block[] = [
   },
 ];
 
+// `?live` leaves the turn running, with its steps in their short window.
+const live = new URLSearchParams(location.search).has("live");
+
 async function start() {
   const { AgentTranscript } = await import(
     "../../src/features/sessions/ui/AgentTranscript"
@@ -95,7 +98,8 @@ async function start() {
   createRoot(document.getElementById("root")!).render(
     <div className="transcript-composer-fade flex h-full flex-col">
       <AgentTranscript
-        blocks={blocks}
+        blocks={live ? blocks.slice(0, -1) : blocks}
+        busy={live}
         cwd={cwd}
         visible
         onOpenFile={(path) =>

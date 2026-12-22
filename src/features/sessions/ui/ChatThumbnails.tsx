@@ -15,6 +15,12 @@ const MAX_REPLY_IMAGES = 8;
 
 type OpenFile = (path: string) => void;
 
+// Large enough to read a screenshot, but always whole on screen. The live
+// steps window in index.css is sized to hold one of these and its row.
+const LARGE = "w-[44rem] max-h-[55vh]";
+/** Two to a row where there is room, so several images stay scannable. */
+const PAIRED = "w-[calc(50%-0.25rem)] min-w-72 max-h-[55vh]";
+
 /** The image a finished tool call read or wrote, under its row. */
 export function ToolImage({
   block,
@@ -34,7 +40,14 @@ export function ToolImage({
   );
   if (!filePath || !isChatImage(filePath)) return null;
   if (action !== "Read" && action !== "Write" && action !== "Edit") return null;
-  return <Thumbnail path={filePath} cwd={cwd} onOpenFile={onOpenFile} />;
+  return (
+    <Thumbnail
+      path={filePath}
+      cwd={cwd}
+      size={LARGE}
+      onOpenFile={onOpenFile}
+    />
+  );
 }
 
 /** The images a finished reply mentions, below it so its prose stays whole. */
@@ -52,7 +65,13 @@ export function ReplyImages({
   return (
     <div className="flex min-w-0 flex-wrap gap-x-2">
       {paths.map((path) => (
-        <Thumbnail key={path} path={path} cwd={cwd} onOpenFile={onOpenFile} />
+        <Thumbnail
+          key={path}
+          path={path}
+          cwd={cwd}
+          size={paths.length > 1 ? PAIRED : LARGE}
+          onOpenFile={onOpenFile}
+        />
       ))}
     </div>
   );
@@ -61,10 +80,12 @@ export function ReplyImages({
 function Thumbnail({
   path,
   cwd,
+  size,
   onOpenFile,
 }: {
   path: string;
   cwd?: string;
+  size: string;
   onOpenFile?: OpenFile;
 }) {
   const open = useOpenChatFile(onOpenFile);
@@ -73,7 +94,7 @@ function Thumbnail({
       path={path}
       cwd={cwd}
       label={basename(path)}
-      className="my-1 w-56"
+      className={`my-1 ${size}`}
       onOpen={open ? () => open(path) : undefined}
       fallback={null}
     />

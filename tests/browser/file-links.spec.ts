@@ -133,3 +133,25 @@ test("an image shows as a thumbnail in its row and below the reply", async ({
     page.getByRole("dialog", { name: "Image preview: home.png" }),
   ).toBeVisible();
 });
+
+test("a running step shows its whole image at a readable size", async ({
+  page,
+}) => {
+  await page.goto("/tests/browser/file-links.html?live");
+  const image = page.locator('[data-local-media$="home.png"]');
+  await expect(image.locator("img")).toBeVisible();
+  const steps = page.locator(".zen-phase-live");
+  await expect
+    .poll(async () => {
+      const box = (await image.boundingBox())!;
+      const around = (await steps.boundingBox())!;
+      return (
+        box.width >= 640 &&
+        box.height >= 360 &&
+        box.y >= around.y &&
+        box.y + box.height <= around.y + around.height + 1
+      );
+    })
+    .toBe(true);
+  await page.screenshot({ path: test.info().outputPath("live.png") });
+});
