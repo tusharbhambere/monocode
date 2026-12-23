@@ -31,6 +31,7 @@ import {
   type HarnessId,
 } from "../../sessions/model/session";
 import { HarnessIcon } from "../../sessions/ui/HarnessIcon";
+import { ModelBadge } from "../../sessions/ui/ModelBadge";
 import {
   filterQuickModels,
   QUICK_COMPOSER_CATALOG_REQUEST_EVENT,
@@ -305,6 +306,7 @@ export function QuickModelSelector({
                     />
                   ) : null}
                   <span className="truncate">{item.name}</span>
+                  {item.badge ? <ModelBadge badge={item.badge} /> : null}
                   {item.provider ? (
                     <span className="ml-auto truncate text-[11px] text-content/40">
                       {item.provider.name}

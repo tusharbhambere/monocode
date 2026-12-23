@@ -29,9 +29,11 @@ import {
   buildClaudeUserMessage,
   buildControlRequest,
   buildControlResponse,
+  claudeFastModeRemoved,
   claudeSettingsKey,
   extractAskUserQuestionTitle,
   extractExitPlanModePlan,
+  fastModeNoticeFromResult,
   inputJsonDeltaFromEvent,
   isAgentTaskType,
   isClaudeUltracodeEffort,
@@ -167,6 +169,10 @@ type Live = {
   turnResultSeen: boolean;
   /** Latest `rate_limit_event` refused requests; reported when the turn ends. */
   usageLimit: { resetsAt?: number } | null;
+  /** This process was launched with fast mode on. */
+  fastRequested: boolean;
+  /** Last fast mode notice shown, so each reason is reported once. */
+  fastNotice: string | null;
   cancelled: boolean;
   muteUpdates: boolean;
   turns: Promise<void>;
@@ -517,6 +523,8 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
     claudeTasks,
     turnResultSeen: false,
     usageLimit: null,
+    fastRequested: launch.settings?.fastMode === true,
+    fastNotice: null,
     cancelled: false,
     muteUpdates: false,
     turns: Promise.resolve(),
@@ -1010,6 +1018,14 @@ function handleResult(live: Live, rec: Record<string, unknown>): void {
   }
   const metrics = turnMetricsFromResult(rec);
   if (metrics) live.onEvent({ type: "turn.metrics", ...metrics });
+
+  if (live.fastRequested && !live.cancelled) {
+    const notice = fastModeNoticeFromResult(rec) ?? null;
+    if (notice && notice !== live.fastNotice) {
+      live.onEvent({ type: "status", text: notice });
+    }
+    live.fastNotice = notice;
+  }
 
   const result = turnStatusFromResult(rec);
   if (result.status === "failed" && result.error && !live.cancelled) {
@@ -1820,9 +1836,9 @@ function launchOptions(
   } else if (input.modelSettings?.thinking === "false") {
     settings.alwaysThinkingEnabled = false;
   }
-  if (input.modelSettings?.fast === "true") {
+  if (input.modelSettings?.fast === "true" && !claudeFastModeRemoved(native)) {
     settings.fastMode = true;
-  } else if (input.modelSettings?.fast === "false") {
+  } else if (input.modelSettings?.fast) {
     settings.fastMode = false;
   }
   if (isClaudeUltracodeEffort(effortRaw)) {

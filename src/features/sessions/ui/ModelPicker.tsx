@@ -41,6 +41,7 @@ import { HARNESSES, HARNESS_TITLE, type HarnessId } from "../model/session";
 import { useLockOverscroll } from "../../../shared/hooks/useLockOverscroll";
 import { LAYER } from "../../../shared/lib/layers";
 import { HarnessIcon } from "./HarnessIcon";
+import { ModelBadge } from "./ModelBadge";
 import { Popover } from "../../../shared/ui/Popover";
 import { MOD } from "../../../platform/tauri/platform";
 import { keybindingPressed } from "../../settings/model/settings";
@@ -397,6 +398,7 @@ export function ModelPicker({
     current.provider?.name,
     current.name,
     triggerEffortLabel,
+    current.badge?.label,
   ]
     .filter(Boolean)
     .join(" · ");
@@ -441,7 +443,7 @@ export function ModelPicker({
         : source.modelsFor(visibleTab);
     const matches = needle
       ? pool.filter((item) =>
-          `${item.name} ${HARNESS_TITLE[item.harness]} ${item.provider?.name ?? ""} ${item.provider?.id ?? ""}`
+          `${item.name} ${HARNESS_TITLE[item.harness]} ${item.provider?.name ?? ""} ${item.provider?.id ?? ""} ${item.badge?.label ?? ""}`
             .toLowerCase()
             .includes(needle),
         )
@@ -745,7 +747,7 @@ export function ModelPicker({
             current.provider ? `, ${current.provider.name},` : ""
           } ${current.name}${
             triggerEffortLabel ? `, effort ${triggerEffortLabel}` : ""
-          }`
+          }${current.badge ? `, ${current.badge.label}` : ""}`
         }
         aria-keyshortcuts={`${MOD}.`}
         aria-expanded={open || recentMenu != null}
@@ -786,6 +788,13 @@ export function ModelPicker({
           >
             {triggerEffortLabel}
           </span>
+        ) : null}
+        {!triggerLabel && current.badge ? (
+          <ModelBadge
+            badge={current.badge}
+            compact
+            className={labelClassName}
+          />
         ) : null}
         {variant === "text" ? null : (
           <ChevronDown
@@ -1099,6 +1108,7 @@ export function ModelPicker({
                     {item.provider ? ` · ${item.provider.name}` : ""}
                   </span>
                 </span>
+                {item.badge ? <ModelBadge badge={item.badge} compact /> : null}
                 {selected ? (
                   <Check
                     className="size-3.5 shrink-0 text-content/55"
@@ -1748,7 +1758,9 @@ function ModelFlyout({
                         type="button"
                         role="option"
                         aria-selected={selected}
-                        aria-label={`${item.name}, ${provenance}`}
+                        aria-label={`${item.name}, ${provenance}${
+                          item.badge ? `, ${item.badge.label}` : ""
+                        }`}
                         disabled={disabled}
                         title={
                           disabled
@@ -1759,9 +1771,13 @@ function ModelFlyout({
                         onClick={() => onPick(item)}
                         className="flex min-w-0 flex-1 items-center gap-2 px-1.5 text-left text-[13px] disabled:cursor-not-allowed"
                       >
-                        <span className="min-w-0 flex-1 truncate">
-                          {item.name}
-                        </span>
+                        <span className="min-w-0 truncate">{item.name}</span>
+                        {item.badge ? (
+                          <ModelBadge
+                            badge={item.badge}
+                            compact={tab === "favorites"}
+                          />
+                        ) : null}
                       </button>
                       {tab === "favorites" ? (
                         <span className="max-w-24 shrink-0 truncate text-[10px] text-content/40">

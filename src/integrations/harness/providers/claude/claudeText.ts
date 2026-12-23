@@ -12,6 +12,7 @@ import {
   assistantTextBlocks,
   buildClaudeSpawnArgs,
   buildClaudeUserMessage,
+  claudeFastModeRemoved,
   inputJsonDeltaFromEvent,
   isClaudeUltracodeEffort,
   normalizeClaudeCliEffort,
@@ -82,7 +83,7 @@ function textSettings(
   const effort = modelSettings?.effort?.trim() || undefined;
   const context = modelSettings?.context?.trim() || undefined;
   const thinking = modelSettings?.thinking === "true";
-  const fast = modelSettings?.fast === "true";
+  const fast = modelSettings?.fast === "true" && !claudeFastModeRemoved(model);
   const readOnly = intent === "plan";
   const settings: Record<string, boolean> = {};
   if (thinking) settings.alwaysThinkingEnabled = true;

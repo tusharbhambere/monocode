@@ -39,6 +39,17 @@ export type AgentModel = {
   settings?: ModelSetting[];
   /** Context window, when the harness catalog reports one. */
   contextWindow?: number;
+  /** Account-specific access worth showing beside the name. */
+  badge?: ModelBadge;
+};
+
+export type ModelBadge = {
+  /** For tight spots, such as the picker's trigger: "CVP". */
+  short: string;
+  /** Full text: "CVP: Defense Access". */
+  label: string;
+  /** Tooltip. */
+  description: string;
 };
 
 export const MODELS: AgentModel[] = [

@@ -127,6 +127,35 @@ export function runtimeModeToPermission(
   }
 }
 
+/**
+ * Anthropic removed fast mode from Opus 4.x on 2026-11-30 and rejects requests
+ * that ask for it, but Claude Code still advertises it on Opus 4.8.
+ */
+export function claudeFastModeRemoved(nativeId: string): boolean {
+  return /^claude-opus-4-/.test(nativeId);
+}
+
+/**
+ * Why a turn that asked for fast mode ran at standard speed, from its `result`.
+ * Claude Code drops to standard speed without failing the turn or saying so.
+ */
+export function fastModeNoticeFromResult(
+  rec: Record<string, unknown>,
+): string | undefined {
+  const state = stringField(rec, "fast_mode_state");
+  if (state === "cooldown") {
+    return "Fast mode is at its rate limit, so Claude is using standard speed until it resets.";
+  }
+  if (state !== "off") return undefined;
+  const reason = stringField(rec, "fast_mode_disabled_reason");
+  if (reason === "extra_usage_disabled") {
+    return "Fast mode didn't run: it is billed to usage credits, which are turned off for this Claude account. Claude is using standard speed.";
+  }
+  return `Fast mode isn't available for this session, so Claude is using standard speed${
+    reason ? ` (${reason.replace(/_/g, " ")})` : ""
+  }.`;
+}
+
 /** Older model ids that reject `xhigh` and want `max` instead. */
 const LEGACY_XHIGH_AS_MAX = new Set([
   "claude-opus-4-6",

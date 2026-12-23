@@ -1006,6 +1006,46 @@ describe("model picker", () => {
     });
   });
 
+  it("shows account access on covered models and finds them by it", () => {
+    const badge = {
+      short: "CVP",
+      label: "CVP: Defense Access",
+      description: "Verified",
+    };
+    setHarnessModels("claude", [
+      { id: "claude:opus", harness: "claude", name: "Opus 5.6", nativeId: "opus", badge },
+      { id: "claude:fable", harness: "claude", name: "Fable 5.2", nativeId: "fable" },
+    ]);
+    act(() =>
+      root.render(
+        createElement(ModelPicker, {
+          harness: "claude",
+          model: "claude:opus",
+          values: {},
+          hideSettings: true,
+          onChange: vi.fn(),
+          onSettingsChange: vi.fn(),
+        }),
+      ),
+    );
+    const trigger = container.querySelector<HTMLButtonElement>("button")!;
+    expect(trigger.textContent).toBe("Opus 5.6CVP");
+    expect(trigger.getAttribute("aria-label")).toContain("CVP: Defense Access");
+
+    act(() => trigger.click());
+    const rows = () =>
+      [...container.querySelectorAll('[role="option"]')].map(
+        (row) => row.textContent,
+      );
+    expect(rows()).toEqual(["Opus 5.6CVP: Defense Access", "Fable 5.2"]);
+
+    inputText(
+      container.querySelector<HTMLInputElement>('input[aria-label="Search models"]')!,
+      "cvp",
+    );
+    expect(rows()).toEqual(["Opus 5.6CVP: Defense Access"]);
+  });
+
   it("groups fast mode inside the effort popover", () => {
     setHarnessModels("claude", [
       {

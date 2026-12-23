@@ -72,14 +72,16 @@ async function startTurn(
     runtimeMode?: RuntimeMode;
     intent?: TurnIntent;
     providerAccountId?: string;
+    model?: string;
+    modelSettings?: Record<string, string>;
   } = {},
 ) {
   const events: HarnessEvent[] = [];
   const turn = sendClaudeTurn({
     sessionId,
     cwd: "/repo",
-    model: "claude:claude-sonnet-5",
-    modelSettings: {},
+    model: options.model ?? "claude:claude-sonnet-5",
+    modelSettings: options.modelSettings ?? {},
     runtimeMode: options.runtimeMode ?? "supervised",
     intent: options.intent,
     providerAccountId: options.providerAccountId,
@@ -267,6 +269,65 @@ beforeEach(() => {
 afterEach(async () => {
   await stopClaudeSession("s1");
   __claudeTestReset();
+});
+
+describe("claude fast mode", () => {
+  const result = (extra: Record<string, unknown>) =>
+    emit({ type: "result", subtype: "success", session_id: "sess_1", ...extra });
+  const launchSettings = () => {
+    const args = spawned.at(-1)!;
+    return JSON.parse(args[args.indexOf("--settings") + 1]!) as {
+      fastMode?: boolean;
+    };
+  };
+  const statuses = (events: HarnessEvent[]) =>
+    events.flatMap((event) => (event.type === "status" ? [event.text] : []));
+
+  it("says why a fast turn ran at standard speed", async () => {
+    const { events, turn } = await startTurn("s1", {
+      model: "claude:claude-opus-5-5",
+      modelSettings: { fast: "true" },
+    });
+    expect(launchSettings().fastMode).toBe(true);
+    result({
+      fast_mode_state: "off",
+      fast_mode_disabled_reason: "extra_usage_disabled",
+    });
+    await turn;
+    expect(statuses(events)).toEqual([
+      expect.stringContaining("usage credits, which are turned off"),
+    ]);
+  });
+
+  it("stays quiet when the turn ran fast", async () => {
+    const { events, turn } = await startTurn("s1", {
+      model: "claude:claude-opus-5-5",
+      modelSettings: { fast: "true" },
+    });
+    result({ fast_mode_state: "on" });
+    await turn;
+    expect(statuses(events)).toEqual([]);
+  });
+
+  it("stays quiet when fast mode was not asked for", async () => {
+    const { events, turn } = await startTurn("s1");
+    result({
+      fast_mode_state: "off",
+      fast_mode_disabled_reason: "sdk_opt_in_required",
+    });
+    await turn;
+    expect(statuses(events)).toEqual([]);
+  });
+
+  it("does not ask for it on Opus 4.x, which rejects it", async () => {
+    const { turn } = await startTurn("s1", {
+      model: "claude:claude-opus-4-8",
+      modelSettings: { fast: "true" },
+    });
+    expect(launchSettings().fastMode).toBe(false);
+    result({});
+    await turn;
+  });
 });
 
 describe("claude streamed tool inputs", () => {

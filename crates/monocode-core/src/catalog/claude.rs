@@ -74,7 +74,11 @@ pub(super) fn models(rows: &Value) -> Vec<Model> {
             } else {
                 model.thinking = row["supportsAdaptiveThinking"] == true;
             }
-            model.fast = row["supportsFastMode"] == true;
+            // Anthropic removed fast mode from Opus 4.x, but the CLI still lists it.
+            model.fast = row["supportsFastMode"] == true
+                && ![id.as_str(), resolved]
+                    .iter()
+                    .any(|model| model.starts_with("claude-opus-4-"));
             if context || resolved_context {
                 model.controls.push(ModelControl {
                     id: "context".into(),
@@ -215,6 +219,19 @@ mod tests {
         assert!(models[2].default);
         assert_eq!(models[1].controls[0].current, "1m");
         assert!(models[3].thinking);
+    }
+
+    #[test]
+    fn drops_fast_mode_from_opus_4_rows_that_still_advertise_it() {
+        let models = models(&json!([
+            {"value":"claude-opus-5-5","resolvedModel":"claude-opus-5-5","supportsFastMode":true},
+            {"value":"claude-opus-4-8","resolvedModel":"claude-opus-4-8","supportsFastMode":true},
+            {"value":"legacy","resolvedModel":"claude-opus-4-7","supportsFastMode":true}
+        ]));
+        assert_eq!(
+            models.iter().map(|m| m.fast).collect::<Vec<_>>(),
+            [true, false, false]
+        );
     }
 
     #[test]

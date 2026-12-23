@@ -269,6 +269,7 @@ export function filterQuickModels(models: AgentModel[], query: string) {
       model.id,
       model.provider?.name ?? "",
       HARNESS_TITLE[model.harness],
+      model.badge?.label ?? "",
     ]
       .join(" ")
       .toLowerCase()

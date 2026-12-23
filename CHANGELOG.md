@@ -10,14 +10,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **Antigravity** supports multiple accounts on macOS, like Claude Code and Codex: **Settings → Accounts → Add account** signs a new Google account in through `agy login`, and each account gets its own sessions, usage meters, identity and footer switching. Each account runs `agy` with a private home that has its own keychain, so signing in never replaces your default `agy` login. Your other dotfiles, SSH keys and projects are linked into that home, so the agent's commands keep working.
+- **Claude Code** models covered by Anthropic's Cyber Verification Program carry a **CVP: Defense Access** badge in the model pickers when the account is verified, and a **CVP** tag beside the selected model. Searching for "cvp" lists them. Claude Code does not report the program itself, so the badge is inferred from the account listing Claude Mythos.
 
 ### Changed
 
+- The **Claude Code** model list follows the account the session in view uses. It always came from the default login before, so models only another account can use were missing.
+- **Fast** is no longer offered on Claude Opus 4.x. Anthropic removed it there on November 30, 2026, and rejects requests that ask for it.
 - Images an agent reads, writes or mentions in a reply show as thumbnails in the chat, with every provider.
 - Clicking an image in a chat, in a tool row or a reply, opens it full screen over the chat instead of in a file tab, with every provider. SVGs open as pictures too. **Open in MonoCode** in the right-click menu still opens the tab, or an SVG's source.
 
 ### Fixed
 
+- **Claude Code** says so when a turn with **Fast** on ran at standard speed, for example because the account's usage credits are turned off. It dropped to standard speed silently before.
 - Images **Codex** looks at with its image viewer now appear in the chat as a read of that file. They were left out before.
 - Typing `@` and a folder name offers that folder first. Empty, ignored and nested-repository folders are listed too, and the picker no longer goes blank while a project is rescanned.
 - File and folder paths in a chat show where they really are, on hover and at the top of their right-click menu. **Reveal in Finder** works for shortened paths, and a failed action now shows its error instead of hiding it behind the transcript's edge fade.

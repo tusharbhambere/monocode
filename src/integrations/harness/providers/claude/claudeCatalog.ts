@@ -1,7 +1,9 @@
 import { homeDir } from "../../../../platform/tauri/fs";
+import { DEFAULT_PROVIDER_ACCOUNT_ID } from "../../../../features/providers/model/providerAccounts";
 import {
   setHarnessModels,
   type AgentModel,
+  type ModelBadge,
   type ModelSetting,
 } from "../../../../features/sessions/model/models";
 import {
@@ -17,6 +19,7 @@ import {
   asRecord,
   buildClaudeSpawnArgs,
   buildControlRequest,
+  claudeFastModeRemoved,
   compareSemver,
   isClaudeInitMessage,
   listModelsFromControlResponse,
@@ -154,21 +157,21 @@ export const CLAUDE_MODEL_CATALOG: AgentModel[] = [
     harness: "claude",
     name: "Claude Opus 4.8",
     nativeId: "claude-opus-4-8",
-    settings: [EFFORT_WITH_XHIGH, FAST_MODE],
+    settings: [EFFORT_WITH_XHIGH],
   },
   {
     id: "claude:opus-4.7",
     harness: "claude",
     name: "Claude Opus 4.7",
     nativeId: "claude-opus-4-7",
-    settings: [EFFORT_OPUS_47, FAST_MODE],
+    settings: [EFFORT_OPUS_47],
   },
   {
     id: "claude:opus-4.6",
     harness: "claude",
     name: "Claude Opus 4.6",
     nativeId: "claude-opus-4-6",
-    settings: [EFFORT_LOW_TO_ULTRATHINK, FAST_MODE, contextWindow("1m")],
+    settings: [EFFORT_LOW_TO_ULTRATHINK, contextWindow("1m")],
   },
   {
     id: "claude:sonnet-4.6",
@@ -195,7 +198,6 @@ export const CLAUDE_MODEL_CATALOG: AgentModel[] = [
           { value: "max", label: "Max" },
         ],
       },
-      FAST_MODE,
     ],
   },
   {
@@ -220,27 +222,64 @@ const EFFORT_LABELS: Record<string, string> = {
   max: "Max",
 };
 
-let inflight: Promise<void> | null = null;
+/**
+ * Which models Claude lists, and whether they carry verified access, depends on
+ * the signed-in account, so the catalog follows the account in view.
+ */
+let shownAccountId = DEFAULT_PROVIDER_ACCOUNT_ID;
+const modelsByAccount = new Map<string, AgentModel[]>();
+const inflight = new Map<string, Promise<void>>();
 
+/** Re-read the catalog, e.g. on first use or after a Claude Code update. */
 export function refreshClaudeCatalog(): Promise<void> {
-  if (inflight) return inflight;
-  inflight = discoverClaudeModels()
+  modelsByAccount.clear();
+  return loadAccountCatalog(shownAccountId);
+}
+
+/** Show the catalog of the account the session in view runs with. */
+export function showClaudeAccountCatalog(accountId: string): Promise<void> {
+  if (accountId === shownAccountId) return Promise.resolve();
+  shownAccountId = accountId;
+  const known = modelsByAccount.get(accountId);
+  if (known) {
+    setHarnessModels("claude", known);
+    return Promise.resolve();
+  }
+  return loadAccountCatalog(accountId);
+}
+
+function loadAccountCatalog(accountId: string): Promise<void> {
+  const running = inflight.get(accountId);
+  if (running) return running;
+  const load = discoverClaudeModels(undefined, accountId)
     .then((models) => {
-      if (models.length > 0) setHarnessModels("claude", models);
+      if (models.length === 0) return;
+      modelsByAccount.set(accountId, models);
+      // The view may have moved to another account while this one loaded.
+      if (accountId === shownAccountId) setHarnessModels("claude", models);
     })
     .catch((error: unknown) => {
       console.debug("[monocode] claude catalog", error);
     })
     .finally(() => {
-      inflight = null;
+      inflight.delete(accountId);
     });
-  return inflight;
+  inflight.set(accountId, load);
+  return load;
+}
+
+/** Test seam. */
+export function __claudeCatalogTestReset(): void {
+  shownAccountId = DEFAULT_PROVIDER_ACCOUNT_ID;
+  modelsByAccount.clear();
+  inflight.clear();
 }
 
 export async function discoverClaudeModels(
   workingDirectory?: string,
+  accountId?: string,
 ): Promise<AgentModel[]> {
-  const listed = await discoverViaListModels(workingDirectory).catch(
+  const listed = await discoverViaListModels(workingDirectory, accountId).catch(
     (error: unknown) => {
       console.debug("[monocode] claude list_models catalog failed", error);
       return [];
@@ -252,6 +291,7 @@ export async function discoverClaudeModels(
 
 async function discoverViaListModels(
   workingDirectory?: string,
+  accountId?: string,
 ): Promise<AgentModel[]> {
   const { path } = await resolveClaudeBinary();
   const cwd = workingDirectory ?? (await homeDir());
@@ -265,6 +305,7 @@ async function discoverViaListModels(
     failed = reject;
   });
 
+  let account: Record<string, unknown> | null = null;
   let asked = false;
   const ask = () => {
     if (asked) return;
@@ -294,10 +335,13 @@ async function discoverViaListModels(
       if (init?.ok && init.requestId === INIT_REQUEST_ID) {
         // The probe runs outside any project, so only its built-ins apply.
         rememberClaudeCommands(claudeCommandsFromInit(init.payload));
+        account = asRecord(init.payload?.account);
         ask();
       }
       const rows = listModelsFromControlResponse(rec, LIST_MODELS_REQUEST_ID);
-      if (rows) listed?.(modelsFromClaudeListModels(rows));
+      if (rows) {
+        listed?.(withCvpBadges(modelsFromClaudeListModels(rows), account));
+      }
     },
     () => failed?.(new Error("Claude Code catalog probe exited")),
   );
@@ -308,7 +352,9 @@ async function discoverViaListModels(
       path,
       buildClaudeSpawnArgs({ isolated: true, sessionId }),
       cwd,
-      undefined,
+      accountId && accountId !== DEFAULT_PROVIDER_ACCOUNT_ID
+        ? { provider: "claude", id: accountId }
+        : undefined,
       "claude",
     );
     await writeChild(
@@ -369,6 +415,51 @@ export function modelsFromClaudeListModels(raw: unknown): AgentModel[] {
   return models;
 }
 
+const CVP_DESCRIPTION =
+  "This account is verified through Anthropic's Cyber Verification Program, which reduces cyber safeguards on this model.";
+
+/**
+ * Marks the models an account can use through Anthropic's Cyber Verification
+ * Program, as claude.ai's own picker does.
+ *
+ * Claude Code reports neither the program nor its tier up front, so both are
+ * inferred. Claude lists Mythos only to verified organizations. Defense Access
+ * is the only tier outside Enterprise and the API, where the tier stays unnamed.
+ */
+export function withCvpBadges(
+  models: AgentModel[],
+  account: Record<string, unknown> | null,
+): AgentModel[] {
+  if (stringField(account, "apiProvider") !== "firstParty") return models;
+  if (!models.some((model) => /^claude-mythos-\d/.test(concreteModelId(model)))) {
+    return models;
+  }
+  const plan = stringField(account, "subscriptionType") ?? "";
+  const badge: ModelBadge = {
+    short: "CVP",
+    label: /\b(pro|max|ultra|team)\b/i.test(plan)
+      ? "CVP: Defense Access"
+      : "CVP",
+    description: CVP_DESCRIPTION,
+  };
+  return models.map((model) =>
+    coveredByCvp(concreteModelId(model)) ? { ...model, badge } : model,
+  );
+}
+
+/** Mythos, and Opus and Sonnet from 4.6. Fable and Haiku are never covered. */
+function coveredByCvp(id: string): boolean {
+  const match = /^claude-(mythos|opus|sonnet)-(\d+)(?:-(\d{1,2}))?(?!\d)/.exec(id);
+  if (!match) return false;
+  if (match[1] === "mythos") return true;
+  const major = Number(match[2]);
+  return major > 4 || (major === 4 && Number(match[3] ?? 0) >= 6);
+}
+
+function concreteModelId(model: AgentModel): string {
+  return model.aliasTarget ?? model.nativeId ?? "";
+}
+
 function modelFromListRow(raw: unknown): AgentModel | null {
   const rec = asRecord(raw);
   if (!rec) return null;
@@ -388,6 +479,7 @@ function modelFromListRow(raw: unknown): AgentModel | null {
   const name = pickerName(displayName, description, nativeId, fromResolved.id);
   const settings = settingsFromListRow(
     rec,
+    fromResolved.id || nativeId,
     fromValue.context1m || fromResolved.context1m,
   );
 
@@ -405,6 +497,7 @@ function modelFromListRow(raw: unknown): AgentModel | null {
 
 function settingsFromListRow(
   rec: Record<string, unknown>,
+  concreteId: string,
   context1m: boolean,
 ): ModelSetting[] {
   const settings: ModelSetting[] = [];
@@ -414,7 +507,9 @@ function settingsFromListRow(
   } else if (rec.supportsAdaptiveThinking === true) {
     settings.push(THINKING);
   }
-  if (rec.supportsFastMode === true) settings.push(FAST_MODE);
+  if (rec.supportsFastMode === true && !claudeFastModeRemoved(concreteId)) {
+    settings.push(FAST_MODE);
+  }
   if (context1m) settings.push(contextWindow("1m"));
   return settings;
 }

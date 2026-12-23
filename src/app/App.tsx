@@ -639,6 +639,7 @@ import {
 } from "../features/notifications/model/approvalToast";
 import { useSessionReminders } from "../features/notifications/hooks/useSessionReminders";
 import { ReminderNotices } from "../features/sessions/ui/ReminderNotices";
+import { useClaudeAccountCatalog } from "../features/sessions/hooks/useClaudeAccountCatalog";
 import { useUnseenFinishedSessions } from "../features/sessions/hooks/useUnseenFinishedSessions";
 import { useUnseenReplyCounts } from "../features/sessions/hooks/useUnseenReplyCounts";
 import {
@@ -2343,6 +2344,13 @@ function Workspace({
   }
   const busySessionIds = busySessionIdsRef.current;
 
+  // The footer's usage follows what is in view: under the inset layout a
+  // Mono's tab keeps the footer, which then reads the Mono's model.
+  const usageSource =
+    insetLayout && monoViewSession ? monoViewSession : active;
+  // Before the probe below, so the first catalog is already this account's.
+  useClaudeAccountCatalog(usageSource);
+
   /** Probe the active session's harness for its live model catalog whenever
    * the active harness changes. Catalogs load lazily (probing spawns a CLI
    * process) and the boot refresh runs before restored sessions land, so a
@@ -2355,10 +2363,6 @@ function Workspace({
     void refreshHarnessCatalogs([activeHarness]);
   }, [activeHarness]);
 
-  // The footer's usage follows what is in view: under the inset layout a
-  // Mono's tab keeps the footer, which then reads the Mono's model.
-  const usageSource =
-    insetLayout && monoViewSession ? monoViewSession : active;
   const usageProviders = useMemo(() => {
     if (
       usageSource?.harness === "claude" ||
